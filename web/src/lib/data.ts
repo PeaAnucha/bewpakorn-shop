@@ -283,9 +283,9 @@ export async function deleteCatalogItems(ids: string[]) {
 export async function reorderCatalogItems(ids: string[]) {
   return run(supabase.rpc('reorder_product_catalog', { p_ids: ids }));
 }
-/** ดึงแคตตาล็อกของแมพที่ไอดีนี้ผูกอยู่ มาสร้างเป็นสินค้าจริง (สต็อกเริ่ม 0) ข้ามชื่อที่มีอยู่แล้ว กดซ้ำได้ */
-export async function applyCatalogToShopId(shopIdId: string): Promise<{ inserted: number; skipped: string[] }> {
-  return run(supabase.rpc('apply_catalog_to_shop_id', { p_shop_id_id: shopIdId }));
+/** ดึงแคตตาล็อกของแมพที่ระบุ มาสร้างเป็นสินค้าจริงให้ไอดีนี้ (สต็อกเริ่ม 0) ข้ามชื่อที่มีอยู่แล้ว กดซ้ำได้ — ไอดีเดียวเรียกได้หลายแมพ */
+export async function applyCatalogToShopId(shopIdId: string, mapId: string): Promise<{ inserted: number; skipped: string[] }> {
+  return run(supabase.rpc('apply_catalog_to_shop_id', { p_shop_id_id: shopIdId, p_map_id: mapId }));
 }
 /** เติมแคตตาล็อกของแมพนี้จากชื่อสินค้าที่ไม่ซ้ำกันซึ่งมีอยู่แล้ว (ไม่รวมเซ็ต/บันเดิลและสินค้าที่ปิดใช้งาน) ข้ามชื่อที่มีในแคตตาล็อกแล้ว กดซ้ำได้ */
 export async function seedCatalogFromProducts(mapId: string): Promise<{ inserted: number; skipped: string[] }> {

@@ -100,6 +100,59 @@ function BulkForm({ maps, existing, defaultMap, onClose }: { maps: MapRow[]; exi
   );
 }
 
+/**
+ * เลือกแมพที่จะดึงแคตตาล็อกมาสร้างเป็นสินค้าให้ไอดีนี้ ทีละแมพ
+ * ไม่ผูกกับ shop_ids.map_id เพราะไอดีเดียวมีสินค้าได้หลายแมพพร้อมกัน จึงเลือกได้มากกว่า 1 แมพในที่นี่
+ */
+function ApplyCatalogModal({ shop, maps, catalogCounts, onClose }: {
+  shop: ShopIdRow; maps: MapRow[]; catalogCounts: Map<string, number>; onClose: () => void;
+}) {
+  const toast = useToast();
+  const refresh = useRefreshData();
+  const [busyMapId, setBusyMapId] = useState<string | null>(null);
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const eligible = maps.filter((m) => (catalogCounts.get(m.id) ?? 0) > 0);
+
+  async function apply(map: MapRow) {
+    setBusyMapId(map.id);
+    try {
+      const result = await applyCatalogToShopId(shop.id, map.id);
+      await refresh('products');
+      setDone((d) => new Set(d).add(map.id));
+      toast(
+        result.inserted
+          ? `${map.icon ?? ''} ${map.name}: สร้างสินค้าแล้ว ${result.inserted} รายการ ✅${result.skipped.length ? ` · ข้าม ${result.skipped.length} รายการที่มีอยู่แล้ว` : ''}`
+          : `${map.icon ?? ''} ${map.name}: ไม่มีรายการใหม่ให้สร้าง · ไอดีนี้มีสินค้าตามแคตตาล็อกครบแล้ว`,
+        result.inserted ? 'success' : 'info',
+      );
+    } catch (e) { toast(errMsg(e), 'error'); } finally { setBusyMapId(null); }
+  }
+
+  return (
+    <Modal title={`📋 ดึงจากแคตตาล็อก · 🔑 ${shop.shopId}`} onClose={onClose} footer={<button className="btn btn-g" onClick={onClose}>ปิด</button>}>
+      <p className="mb-3 text-sm text-mute">
+        เลือกแมพที่จะดึงแคตตาล็อกมาสร้างเป็นสินค้าให้ไอดีนี้ ไอดีเดียวเลือกได้หลายแมพทีละแมพ (เพราะไอดีเดียวมีสินค้าได้หลายแมพพร้อมกัน) สต็อกเริ่มที่ 0 รอใส่เอง รายการที่ชื่อซ้ำกับสินค้าที่มีอยู่แล้วของไอดีนี้จะถูกข้าม
+      </p>
+      {!eligible.length ? (
+        <p className="py-6 text-center text-sm text-mute">ยังไม่มีแมพไหนมีรายการในแคตตาล็อก</p>
+      ) : (
+        <div className="space-y-1.5">
+          {eligible.map((m) => (
+            <button key={m.id} type="button" disabled={busyMapId === m.id}
+              className="flex w-full items-center justify-between gap-2 rounded-lg bg-s2 px-3 py-2.5 text-left text-sm transition hover:bg-s3 disabled:cursor-not-allowed disabled:opacity-60"
+              onClick={() => void apply(m)}>
+              <span className="font-semibold">{m.icon} {m.name}</span>
+              <span className="text-xs text-mute">
+                {busyMapId === m.id ? 'กำลังดึง…' : done.has(m.id) ? '✅ ดึงแล้ว' : `${catalogCounts.get(m.id) ?? 0} รายการ`}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export default function ShopIdsPage() {
   const { can } = useAuth();
   const toast = useToast();
@@ -117,6 +170,7 @@ export default function ShopIdsPage() {
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<ShopIdRow | 'new' | null>(null);
   const [bulk, setBulk] = useState(false);
+  const [applyFor, setApplyFor] = useState<ShopIdRow | null>(null);
 
   const mapList = maps.data ?? [];
   const all = shops.data ?? [];
@@ -152,28 +206,6 @@ export default function ShopIdsPage() {
   async function removeMany(ids: string[]) {
     if (!ids.length || !await confirmDialog({ title: 'ลบไอดีร้าน', message: `ลบ ${ids.length} รายการ?\nสินค้าที่ผูกกับไอดีเหล่านี้จะกลายเป็นไม่ระบุไอดี`, confirmLabel: '🗑️ ลบ', danger: true })) return;
     try { await deleteShopIds(ids); setPicked(new Set()); await refresh('shopIds'); toast('ลบสำเร็จ'); } catch (e) { toast(errMsg(e), 'error'); }
-  }
-
-  // ดึงแคตตาล็อกของแมพที่ไอดีนี้ผูกอยู่ มาสร้างเป็นสินค้าจริงให้ไอดีนี้ (สต็อกเริ่ม 0) — กดซ้ำได้ ชื่อที่มีอยู่แล้วจะถูกข้าม
-  async function applyCatalog(shop: ShopIdRow) {
-    const count = shop.mapId ? catalogCounts.get(shop.mapId) ?? 0 : 0;
-    if (!count) return;
-    const mapName = mapOf(shop.mapId)?.name ?? 'แมพนี้';
-    if (!await confirmDialog({
-      title: 'ดึงจากแคตตาล็อก',
-      message: `สร้างสินค้าให้ 🔑 ${shop.shopId} จากแคตตาล็อกของ ${mapName} (${count} รายการ)?\nสต็อกเริ่มที่ 0 รอใส่เอง · รายการที่ชื่อซ้ำกับสินค้าที่มีอยู่แล้วของไอดีนี้จะถูกข้าม`,
-      confirmLabel: '📋 ดึงจากแคตตาล็อก',
-    })) return;
-    try {
-      const result = await applyCatalogToShopId(shop.id);
-      await refresh('products');
-      toast(
-        result.inserted
-          ? `สร้างสินค้าแล้ว ${result.inserted} รายการ ✅${result.skipped.length ? ` · ข้าม ${result.skipped.length} รายการที่มีอยู่แล้ว` : ''}`
-          : 'ไม่มีรายการใหม่ให้สร้าง · ไอดีนี้มีสินค้าตามแคตตาล็อกครบแล้ว',
-        result.inserted ? 'success' : 'info',
-      );
-    } catch (e) { toast(errMsg(e), 'error'); }
   }
 
   return (
@@ -233,8 +265,8 @@ export default function ShopIdsPage() {
                   <td className="text-mute">{s.note || '—'}</td>
                   {(canEdit || canDel || canAddProducts) && (
                     <td className="whitespace-nowrap text-right">
-                      {canAddProducts && !!s.mapId && (catalogCounts.get(s.mapId) ?? 0) > 0 && (
-                        <button className="btn btn-g !px-2 !py-1 text-xs" title={`ดึงจากแคตตาล็อก (${catalogCounts.get(s.mapId)} รายการ)`} onClick={() => void applyCatalog(s)}>📋</button>
+                      {canAddProducts && catalogCounts.size > 0 && (
+                        <button className="btn btn-g !px-2 !py-1 text-xs" title="ดึงจากแคตตาล็อก" onClick={() => setApplyFor(s)}>📋</button>
                       )}
                       {canEdit && <button className="btn btn-g !ml-1 !px-2 !py-1 text-xs" onClick={() => setEditing(s)}>✏️</button>}
                       {canDel && <button className="btn !ml-1 !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" onClick={() => removeMany([s.id])}>🗑️</button>}
@@ -250,6 +282,7 @@ export default function ShopIdsPage() {
       )}
       {editing && <ShopIdForm row={editing === 'new' ? null : editing} maps={mapList} defaultMap={selMap} onClose={() => setEditing(null)} />}
       {bulk && <BulkForm maps={mapList} existing={all} defaultMap={selMap} onClose={() => setBulk(false)} />}
+      {applyFor && <ApplyCatalogModal shop={applyFor} maps={mapList} catalogCounts={catalogCounts} onClose={() => setApplyFor(null)} />}
     </div>
   );
 }
