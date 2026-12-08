@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { DndContext, DragOverlay, closestCenter } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { addCatalogItems, deleteCatalogItems, errMsg, reorderCatalogItems, saveCatalogItem, useCatalog, useRefreshData, type CatalogItemInput } from '../lib/data';
+import { addCatalogItems, deleteCatalogItems, errMsg, reorderCatalogItems, saveCatalogItem, seedCatalogFromProducts, useCatalog, useRefreshData, type CatalogItemInput } from '../lib/data';
 import type { CatalogItem, MapRow } from '../lib/types';
 import { EdgeButtons, SortableItem, screenReaderTexts, useReorder } from './reorder';
 import { Field, Modal, Thumb, useConfirm, useToast } from './ui';
@@ -110,6 +110,26 @@ export default function ProductCatalogManager({ map, canAdd, canEdit, canDel, on
   const items = useMemo(() => (catalog.data ?? []).filter((c) => c.mapId === map.id), [catalog.data, map.id]);
   const [editing, setEditing] = useState<CatalogItem | 'new' | null>(null);
   const [bulk, setBulk] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+
+  async function seed() {
+    if (!await confirmDialog({
+      title: 'ดึงจากสินค้าที่มีอยู่',
+      message: `เติมแคตตาล็อกของ ${map.icon ?? ''} ${map.name} จากชื่อสินค้าที่ไม่ซ้ำกันซึ่งมีอยู่แล้วในแมพนี้ (ทุกไอดี)?\nไม่รวมเซ็ตสินค้าและสินค้าที่ปิดใช้งาน · ชื่อที่มีในแคตตาล็อกแล้วจะถูกข้าม`,
+      confirmLabel: '📥 ดึงมา',
+    })) return;
+    setSeeding(true);
+    try {
+      const result = await seedCatalogFromProducts(map.id);
+      await refresh('catalog');
+      toast(
+        result.inserted
+          ? `เพิ่มเข้าแคตตาล็อกแล้ว ${result.inserted} รายการ ✅${result.skipped.length ? ` · ข้าม ${result.skipped.length} ชื่อที่มีอยู่แล้ว` : ''}`
+          : 'ไม่มีชื่อใหม่ให้เพิ่ม · สินค้าที่มีอยู่ทั้งหมดอยู่ในแคตตาล็อกแล้ว',
+        result.inserted ? 'success' : 'info',
+      );
+    } catch (e) { toast(errMsg(e), 'error'); } finally { setSeeding(false); }
+  }
 
   async function persist(ids: string[]) {
     try {
@@ -138,6 +158,9 @@ export default function ProductCatalogManager({ map, canAdd, canEdit, canDel, on
         <div className="mb-3 flex flex-wrap gap-2">
           <button type="button" className="btn btn-p btn-sm" onClick={() => setEditing('new')}>+ เพิ่มรายการ</button>
           <button type="button" className="btn btn-g btn-sm" onClick={() => setBulk(true)}>➕ เพิ่มหลายรายการ</button>
+          <button type="button" className="btn btn-g btn-sm" disabled={seeding} onClick={() => void seed()}>
+            {seeding ? '⏳ กำลังดึง…' : '📥 ดึงจากสินค้าที่มีอยู่'}
+          </button>
         </div>
       )}
       {!items.length ? (

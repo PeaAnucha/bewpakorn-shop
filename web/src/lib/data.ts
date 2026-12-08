@@ -287,6 +287,10 @@ export async function reorderCatalogItems(ids: string[]) {
 export async function applyCatalogToShopId(shopIdId: string): Promise<{ inserted: number; skipped: string[] }> {
   return run(supabase.rpc('apply_catalog_to_shop_id', { p_shop_id_id: shopIdId }));
 }
+/** เติมแคตตาล็อกของแมพนี้จากชื่อสินค้าที่ไม่ซ้ำกันซึ่งมีอยู่แล้ว (ไม่รวมเซ็ต/บันเดิลและสินค้าที่ปิดใช้งาน) ข้ามชื่อที่มีในแคตตาล็อกแล้ว กดซ้ำได้ */
+export async function seedCatalogFromProducts(mapId: string): Promise<{ inserted: number; skipped: string[] }> {
+  return run(supabase.rpc('seed_catalog_from_products', { p_map_id: mapId }));
+}
 
 // ───────── พนักงาน / Role / บัญชี / สิทธิ์ ─────────
 export interface Employee { id: string; name: string; position: string | null; email: string | null; pronoun: string | null; rank: string | null }
