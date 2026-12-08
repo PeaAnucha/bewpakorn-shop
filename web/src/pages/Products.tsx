@@ -1,6 +1,7 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import BulkProducts from '../components/BulkProducts';
+import ProductCatalogManager from '../components/ProductCatalogManager';
 import ProductDetail from '../components/ProductDetail';
 import ProductForm from '../components/ProductForm';
 import ProductSortList from '../components/ProductSortList';
@@ -100,6 +101,7 @@ export default function ProductsPage() {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [quickEditId, setQuickEditId] = useState<string | null>(null);
   const [bulk, setBulk] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
 
   const mapList = maps.data ?? [];
   const shopList = shops.data ?? [];
@@ -197,6 +199,16 @@ export default function ProductsPage() {
               onClick={toggleSortMode}
             >
               {sortMode ? '✅ เสร็จสิ้นการจัดเรียง' : '↕️ จัดเรียงสินค้า'}
+            </button>
+          )}
+          {!sortMode && (
+            <button
+              className="btn btn-g btn-sm"
+              disabled={selMap === 'all'}
+              title={selMap === 'all' ? 'เลือกแมพก่อน จึงจะเปิดแคตตาล็อกของแมพนั้นได้' : undefined}
+              onClick={() => setCatalogOpen(true)}
+            >
+              📋 แคตตาล็อก
             </button>
           )}
           {!sortMode && can('products', 'add') && <button className="btn btn-p btn-sm" onClick={() => setForm({ product: null })}>+ เพิ่มสินค้า</button>}
@@ -345,6 +357,9 @@ export default function ProductsPage() {
           onEdit={() => { setDetailId(null); setForm({ product: detail }); }} onDelete={() => remove([detail.id])} />
       )}
       {bulk && <BulkProducts maps={mapList} shops={shopList} defaultMapId={selMap} onClose={() => setBulk(false)} />}
+      {catalogOpen && selectedMap && (
+        <ProductCatalogManager map={selectedMap} canAdd={can('products', 'add')} canEdit={canEdit} canDel={canDel} onClose={() => setCatalogOpen(false)} />
+      )}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { supabase } from './supabase';
 import { orderShopIds } from './products.ts';
 import { toEmail, toPassword } from './auth';
 import type { PermMap } from './perms';
-import type { BundleItem, Ghost, MapRow, Product, ShopIdMapBan, ShopIdRow, StockCountRound, StockHistoryEntry } from './types';
+import type { BundleItem, CatalogItem, Ghost, MapRow, Product, ShopIdMapBan, ShopIdRow, StockCountRound, StockHistoryEntry } from './types';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -34,11 +34,16 @@ const toProduct = (r: any): Product => ({
   bundleItems: Array.isArray(r.bundle_items) ? (r.bundle_items as BundleItem[]) : [],
   sortOrder: r.sort_order, createdAt: r.created_at, updatedAt: r.updated_at,
 });
+const toCatalogItem = (r: any): CatalogItem => ({
+  id: r.id, mapId: r.map_id, name: r.name, description: r.description, thumbnail: r.image_url,
+  sortOrder: r.sort_order, createdAt: r.created_at, updatedAt: r.updated_at,
+});
 
 const MAP_COLUMNS = 'id, name, icon, description, sort_order';
 const SHOP_COLUMNS = 'id, shop_id, map_id, note, sort_order';
 const PRODUCT_COLUMNS = 'id, name, map_id, shop_id_ref, stock, description, status, image_url, is_bundle, bundle_items, sort_order, created_at, updated_at';
 const GHOST_COLUMNS = 'id, name, stock, note, sort_order, updated_at';
+const CATALOG_COLUMNS = 'id, map_id, name, description, image_url, sort_order, created_at, updated_at';
 
 export const useMaps = (enabled = true) => useQuery({ queryKey: ['maps'], enabled, queryFn: async () => (await fetchAll('maps', 'created_at', MAP_COLUMNS)).map(toMap).sort((a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9)) });
 /** withPassword: ดึงรหัสผ่านด้วย ใช้เฉพาะหน้าไอดีร้านที่ต้องแสดง/แก้รหัส หน้าอื่นไม่ต้องรู้รหัส */
@@ -76,6 +81,11 @@ export const useShopIdMapBans = (enabled = true) => useQuery({
 });
 export const useProducts = (enabled = true) => useQuery({ queryKey: ['products'], enabled, queryFn: async () => (await fetchAll('products', 'created_at', PRODUCT_COLUMNS)).map(toProduct) });
 export const useGhosts = () => useQuery({ queryKey: ['ghosts'], queryFn: async () => (await fetchAll('ghost_items', 'name', GHOST_COLUMNS)).map(toGhost) });
+/** แคตตาล็อกสินค้ากลางของทุกแมพ (รายการต้นแบบ ไม่มีสต็อก/ไอดีผูกอยู่) ใช้ "ดึงจากแคตตาล็อก" สร้างสินค้าจริงให้ไอดีใดก็ได้ */
+export const useCatalog = (enabled = true) => useQuery({
+  queryKey: ['catalog'], enabled,
+  queryFn: async () => (await fetchAll('product_catalog', 'created_at', CATALOG_COLUMNS)).map(toCatalogItem).sort((a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9)),
+});
 export const useStockHistory = (enabled = true, fetchAllRows = false) => useQuery({
   queryKey: ['stockHistory', fetchAllRows],
   enabled,
@@ -142,18 +152,19 @@ export async function applyStockCountRound(roundId: string | null, change: Stock
  * กลุ่มข้อมูลที่ต้องโหลดใหม่หลังบันทึก แยกตามสิ่งที่เปลี่ยนจริง
  * เดิมรีเฟรชทุกตารางทุกครั้ง ทำให้บันทึกครั้งเดียวต้องดึงสินค้า พนักงาน และสิทธิ์ใหม่ทั้งหมด
  */
-export type RefreshScope = 'products' | 'maps' | 'shopIds' | 'bans' | 'people' | 'roles' | 'round';
+export type RefreshScope = 'products' | 'maps' | 'shopIds' | 'bans' | 'people' | 'roles' | 'round' | 'catalog';
 const REFRESH_KEYS: Record<RefreshScope, string[]> = {
   // สต็อกเซ็ตคำนวณจากส่วนประกอบ และการบันทึกสินค้าอาจสร้าง Ghost ใหม่ จึงโหลด products กับ ghosts คู่กันเสมอ
   products: ['products', 'ghosts', 'stockHistory', 'count'],
-  // ลบแมพทำให้สินค้าในแมพนั้นกลายเป็นไม่ระบุแมพ
-  maps: ['maps', 'products', 'count'],
+  // ลบแมพทำให้สินค้าในแมพนั้นกลายเป็นไม่ระบุแมพ (แคตตาล็อกของแมพนั้นถูกลบไปด้วยจาก on delete cascade)
+  maps: ['maps', 'products', 'catalog', 'count'],
   // ลบไอดีทำให้สินค้าที่ผูกไว้กลายเป็นไม่ระบุไอดี และลบสถานะแบนของไอดีนั้น
   shopIds: ['shopIds', 'stockCountShopIds', 'shopIdMapBans', 'products', 'count'],
   bans: ['shopIdMapBans'],
   people: ['employees', 'appUsers', 'accountPresence', 'count'],
   roles: ['roles', 'permRows', 'appUsers'],
   round: ['stockCountRound'],
+  catalog: ['catalog'],
 };
 export function useRefreshData() {
   const qc = useQueryClient();
@@ -252,6 +263,29 @@ export async function deleteProducts(ids: string[]) {
 }
 export async function bulkUpdateSort(items: { id: string; sort: number | null }[]) {
   return run(supabase.rpc('bulk_update_sort', { p_items: items }));
+}
+
+// ───────── แคตตาล็อกสินค้ากลาง (ต่อแมพ) ─────────
+export interface CatalogItemInput { mapId: string; name: string; description: string; thumbnail: string }
+export async function saveCatalogItem(id: string | null, v: CatalogItemInput) {
+  const row = { map_id: v.mapId, name: v.name.trim(), description: v.description.trim() || null, image_url: v.thumbnail.trim() || null };
+  if (id) expectRows(await run(supabase.from('product_catalog').update(row).eq('id', id).select('id')), 1);
+  else await run(supabase.from('product_catalog').insert(row));
+}
+export async function addCatalogItems(items: CatalogItemInput[]) {
+  const rows = items.map((v) => ({ map_id: v.mapId, name: v.name.trim(), description: v.description.trim() || null, image_url: v.thumbnail.trim() || null }));
+  await run(supabase.from('product_catalog').insert(rows));
+}
+export async function deleteCatalogItems(ids: string[]) {
+  expectRows(await run(supabase.from('product_catalog').delete().in('id', ids).select('id')), ids.length);
+}
+/** บันทึกลำดับรายการแคตตาล็อกของแมพเดียวทั้งชุด */
+export async function reorderCatalogItems(ids: string[]) {
+  return run(supabase.rpc('reorder_product_catalog', { p_ids: ids }));
+}
+/** ดึงแคตตาล็อกของแมพที่ไอดีนี้ผูกอยู่ มาสร้างเป็นสินค้าจริง (สต็อกเริ่ม 0) ข้ามชื่อที่มีอยู่แล้ว กดซ้ำได้ */
+export async function applyCatalogToShopId(shopIdId: string): Promise<{ inserted: number; skipped: string[] }> {
+  return run(supabase.rpc('apply_catalog_to_shop_id', { p_shop_id_id: shopIdId }));
 }
 
 // ───────── พนักงาน / Role / บัญชี / สิทธิ์ ─────────

@@ -73,3 +73,15 @@ export interface StockCountRound {
   skippedMapIds: string[];
   updatedAt: string;
 }
+
+/** รายการในแคตตาล็อกสินค้ากลางของแมพหนึ่ง ใช้ "ดึงจากแคตตาล็อก" สร้างสินค้าจริงให้ Shop ID ใดก็ได้ */
+export interface CatalogItem {
+  id: string;
+  mapId: string;
+  name: string;
+  description: string | null;
+  thumbnail: string | null;
+  sortOrder: number | null;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useAuth } from '../auth/AuthProvider';
-import { addShopIds, deleteShopIds, errMsg, saveShopId, useMaps, useRefreshData, useShopIdsOrdered, type ShopIdInput } from '../lib/data';
+import { addShopIds, applyCatalogToShopId, deleteShopIds, errMsg, saveShopId, useCatalog, useMaps, useRefreshData, useShopIdsOrdered, type ShopIdInput } from '../lib/data';
 import type { MapRow, ShopIdRow } from '../lib/types';
 import ShopIdSortList from '../components/ShopIdSortList';
 import { Chip, Empty, ErrorBox, Field, MapChips, Modal, Spinner, useConfirm, useToast } from '../components/ui';
@@ -108,6 +108,8 @@ export default function ShopIdsPage() {
   const maps = useMaps();
   // หน้านี้แสดงและแก้รหัสผ่าน จึงต้องดึงรหัสด้วย (ถ้าไม่ดึง การบันทึกฟอร์มจะล้างรหัสเดิม)
   const shops = useShopIdsOrdered(true);
+  const canAddProducts = can('products', 'add');
+  const catalog = useCatalog(canAddProducts);
   const [sortMode, setSortMode] = useState(false);
   const [selMap, setSelMap] = useState('all');
   const [q, setQ] = useState('');
@@ -124,6 +126,12 @@ export default function ShopIdsPage() {
     all.forEach((s) => { if (s.mapId) c[s.mapId] = (c[s.mapId] ?? 0) + 1; });
     return c;
   }, [all]);
+  // จำนวนรายการแคตตาล็อกต่อแมพ ใช้ตัดสินว่าจะโชว์ปุ่ม "ดึงจากแคตตาล็อก" ของไอดีนั้นไหม
+  const catalogCounts = useMemo(() => {
+    const c = new Map<string, number>();
+    (catalog.data ?? []).forEach((item) => c.set(item.mapId, (c.get(item.mapId) ?? 0) + 1));
+    return c;
+  }, [catalog.data]);
 
   const list = useMemo(() => {
     const k = q.toLowerCase().trim();
@@ -144,6 +152,28 @@ export default function ShopIdsPage() {
   async function removeMany(ids: string[]) {
     if (!ids.length || !await confirmDialog({ title: 'ลบไอดีร้าน', message: `ลบ ${ids.length} รายการ?\nสินค้าที่ผูกกับไอดีเหล่านี้จะกลายเป็นไม่ระบุไอดี`, confirmLabel: '🗑️ ลบ', danger: true })) return;
     try { await deleteShopIds(ids); setPicked(new Set()); await refresh('shopIds'); toast('ลบสำเร็จ'); } catch (e) { toast(errMsg(e), 'error'); }
+  }
+
+  // ดึงแคตตาล็อกของแมพที่ไอดีนี้ผูกอยู่ มาสร้างเป็นสินค้าจริงให้ไอดีนี้ (สต็อกเริ่ม 0) — กดซ้ำได้ ชื่อที่มีอยู่แล้วจะถูกข้าม
+  async function applyCatalog(shop: ShopIdRow) {
+    const count = shop.mapId ? catalogCounts.get(shop.mapId) ?? 0 : 0;
+    if (!count) return;
+    const mapName = mapOf(shop.mapId)?.name ?? 'แมพนี้';
+    if (!await confirmDialog({
+      title: 'ดึงจากแคตตาล็อก',
+      message: `สร้างสินค้าให้ 🔑 ${shop.shopId} จากแคตตาล็อกของ ${mapName} (${count} รายการ)?\nสต็อกเริ่มที่ 0 รอใส่เอง · รายการที่ชื่อซ้ำกับสินค้าที่มีอยู่แล้วของไอดีนี้จะถูกข้าม`,
+      confirmLabel: '📋 ดึงจากแคตตาล็อก',
+    })) return;
+    try {
+      const result = await applyCatalogToShopId(shop.id);
+      await refresh('products');
+      toast(
+        result.inserted
+          ? `สร้างสินค้าแล้ว ${result.inserted} รายการ ✅${result.skipped.length ? ` · ข้าม ${result.skipped.length} รายการที่มีอยู่แล้ว` : ''}`
+          : 'ไม่มีรายการใหม่ให้สร้าง · ไอดีนี้มีสินค้าตามแคตตาล็อกครบแล้ว',
+        result.inserted ? 'success' : 'info',
+      );
+    } catch (e) { toast(errMsg(e), 'error'); }
   }
 
   return (
@@ -187,7 +217,7 @@ export default function ShopIdsPage() {
             <thead>
               <tr className="border-b border-line text-xs uppercase tracking-wider text-mute">
                 <th className="w-8 py-2 pl-2">{canDel && <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(list.map((s) => s.id)))} />}</th>
-                <th className="py-2">Shop ID</th><th>Password</th><th>แมพ</th><th>หมายเหตุ</th>{(canEdit || canDel) && <th />}
+                <th className="py-2">Shop ID</th><th>Password</th><th>แมพ</th><th>หมายเหตุ</th>{(canEdit || canDel || canAddProducts) && <th />}
               </tr>
             </thead>
             <tbody>
@@ -201,9 +231,12 @@ export default function ShopIdsPage() {
                   </td>
                   <td>{mapOf(s.mapId) ? <Chip tone="map" className="text-sm">{mapOf(s.mapId)!.icon} {mapOf(s.mapId)!.name}</Chip> : '—'}</td>
                   <td className="text-mute">{s.note || '—'}</td>
-                  {(canEdit || canDel) && (
+                  {(canEdit || canDel || canAddProducts) && (
                     <td className="whitespace-nowrap text-right">
-                      {canEdit && <button className="btn btn-g !px-2 !py-1 text-xs" onClick={() => setEditing(s)}>✏️</button>}
+                      {canAddProducts && !!s.mapId && (catalogCounts.get(s.mapId) ?? 0) > 0 && (
+                        <button className="btn btn-g !px-2 !py-1 text-xs" title={`ดึงจากแคตตาล็อก (${catalogCounts.get(s.mapId)} รายการ)`} onClick={() => void applyCatalog(s)}>📋</button>
+                      )}
+                      {canEdit && <button className="btn btn-g !ml-1 !px-2 !py-1 text-xs" onClick={() => setEditing(s)}>✏️</button>}
                       {canDel && <button className="btn !ml-1 !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" onClick={() => removeMany([s.id])}>🗑️</button>}
                     </td>
                   )}
