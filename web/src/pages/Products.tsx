@@ -6,7 +6,7 @@ import ProductDetail from '../components/ProductDetail';
 import ProductForm from '../components/ProductForm';
 import ProductSortList from '../components/ProductSortList';
 import { Chip, Empty, ErrorBox, MapChips, Menu, Spinner, Thumb, useConfirm, useToast } from '../components/ui';
-import { deleteProducts, errMsg, saveProduct, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useShopIdsOrdered } from '../lib/data';
+import { deleteProducts, errMsg, saveProduct, useCatalog, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useShopIdsOrdered } from '../lib/data';
 import { downloadCsv, fmtNum, today } from '../lib/format';
 import { emptyShopIds, filterSortProducts, type SortKey, type TypeTab } from '../lib/products';
 import type { Product } from '../lib/types';
@@ -87,6 +87,7 @@ export default function ProductsPage() {
   const products = useProducts();
   const shopIdMapBans = useShopIdMapBans(can('products', 'view'));
   const ghosts = useGhosts();
+  const catalog = useCatalog(can('products', 'add'));
 
   const [selMap, setSelMap] = useState('all');
   const [selShopId, setSelShopId] = useState('');
@@ -349,7 +350,7 @@ export default function ProductsPage() {
 
       {form && (
         <ProductForm key={form.product?.id ?? 'new'} product={form.product} defaultMapId={selMap} maps={mapList} shops={shopList}
-          products={all} ghosts={ghosts.data ?? []} onClose={() => setForm(null)} />
+          products={all} ghosts={ghosts.data ?? []} catalog={catalog.data ?? []} onClose={() => setForm(null)} />
       )}
       {detail && (
         <ProductDetail product={detail} maps={mapList} shops={shopList} products={all} ghosts={ghosts.data ?? []}

@@ -2,15 +2,16 @@ import { useMemo, useState } from 'react';
 import { calcBundle, ghostNameOf, isGhostItem } from '../lib/bundle';
 import { errMsg, saveProduct, useRefreshData } from '../lib/data';
 import { fmtNum } from '../lib/format';
-import { GHOST_PREFIX, type BundleItem, type Ghost, type MapRow, type Product, type ShopIdRow } from '../lib/types';
+import { GHOST_PREFIX, type BundleItem, type CatalogItem, type Ghost, type MapRow, type Product, type ShopIdRow } from '../lib/types';
 import { Field, Modal, Thumb, useToast } from './ui';
 
 interface Row { key: number; kind: 'product' | 'ghost'; productId: string; ghostName: string; ghostStock: number; ratio: number }
+interface PickItem { key: string; name: string; mapId: string | null; description: string | null; thumbnail: string | null; isBundle: boolean; bundleItems: BundleItem[] }
 const norm = (s: string) => s.trim().toLowerCase();
 let keySeq = 1000;
 
-export default function ProductForm({ product, defaultMapId, maps, shops, products, ghosts, onClose }: {
-  product: Product | null; defaultMapId: string; maps: MapRow[]; shops: ShopIdRow[]; products: Product[]; ghosts: Ghost[]; onClose: () => void;
+export default function ProductForm({ product, defaultMapId, maps, shops, products, ghosts, catalog, onClose }: {
+  product: Product | null; defaultMapId: string; maps: MapRow[]; shops: ShopIdRow[]; products: Product[]; ghosts: Ghost[]; catalog: CatalogItem[]; onClose: () => void;
 }) {
   const toast = useToast();
   const refresh = useRefreshData();
@@ -34,6 +35,8 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
   const [isBundle, setIsBundle] = useState(product?.isBundle ?? false);
   const [rows, setRows] = useState<Row[]>(() => toRows(product?.bundleItems ?? []));
   const [busy, setBusy] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [pickQuery, setPickQuery] = useState('');
 
   const components = useMemo(
     () => products.filter((p) => !p.isBundle && p.id !== product?.id).sort((a, b) => a.name.localeCompare(b.name, 'th')),
@@ -53,9 +56,51 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
     [products, mapId],
   );
 
+  /** รายการให้เลือกด้วยรูป+ชื่อแทนการพิมพ์: รวมแคตตาล็อกกับสินค้าที่มีอยู่แล้ว ไม่ซ้ำชื่อ (อิงแมพที่เลือกไว้ ถ้ายังไม่เลือกจะโชว์ทุกแมพ) */
+  const pickItems = useMemo((): PickItem[] => {
+    if (product) return [];
+    const byKey = new Map<string, PickItem>();
+    for (const p of products) {
+      if (mapId && p.mapId !== mapId) continue;
+      const key = norm(p.name);
+      if (!byKey.has(key)) byKey.set(key, { key, name: p.name, mapId: p.mapId, description: p.description, thumbnail: p.thumbnail, isBundle: p.isBundle, bundleItems: p.bundleItems });
+    }
+    for (const c of catalog) {
+      if (mapId && c.mapId !== mapId) continue;
+      const key = norm(c.name);
+      const existing = byKey.get(key);
+      if (existing) {
+        if (!existing.thumbnail && c.thumbnail) existing.thumbnail = c.thumbnail;
+        if (!existing.description && c.description) existing.description = c.description;
+      } else {
+        byKey.set(key, { key, name: c.name, mapId: c.mapId, description: c.description, thumbnail: c.thumbnail, isBundle: false, bundleItems: [] });
+      }
+    }
+    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, 'th'));
+  }, [products, catalog, mapId, product]);
+  const filteredPickItems = useMemo(() => {
+    const q = norm(pickQuery);
+    return q ? pickItems.filter((it) => norm(it.name).includes(q)) : pickItems;
+  }, [pickItems, pickQuery]);
+
+  function pick(item: PickItem) {
+    setSelectedKey(item.key);
+    setName(item.name);
+    if (item.mapId && !mapId) setMapId(item.mapId);
+    setDescription(item.description ?? '');
+    setThumb(item.thumbnail ?? '');
+    if (item.isBundle) { setIsBundle(true); setRows(toRows(item.bundleItems)); }
+    else { setIsBundle(false); setRows([]); }
+  }
+  function clearPick() {
+    setSelectedKey(null);
+    setName(''); setDescription(''); setThumb(''); setIsBundle(false); setRows([]);
+  }
+
   // เพิ่มสินค้าใหม่: ถ้าพิมพ์ชื่อตรงกับสินค้าที่มีอยู่ (ในแมพเดียวกัน) จะเติมรายละเอียด/รูป/ชุดให้
   function onNameChange(v: string) {
     setName(v);
+    if (selectedKey && norm(v) !== selectedKey) setSelectedKey(null);
     if (product) return;
     const hit = products.find((p) => norm(p.name) === norm(v) && (!mapId || p.mapId === mapId));
     if (!hit) return;
@@ -88,8 +133,27 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
   return (
     <Modal wide title={product ? 'แก้ไขสินค้า' : 'เพิ่มสินค้า'} onClose={onClose}
       footer={<><button className="btn btn-g" onClick={onClose}>ยกเลิก</button><button className="btn btn-p" disabled={busy} onClick={submit}>{busy ? 'กำลังบันทึก…' : 'บันทึก'}</button></>}>
+      {pickItems.length > 0 && (
+        <div className="mb-3.5">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-mute">🖼️ เลือกจากรายการที่มีอยู่ (หรือพิมพ์ชื่อใหม่ด้านล่าง)</span>
+            {selectedKey && <button type="button" className="text-xs font-semibold text-mute hover:text-white" onClick={clearPick}>✕ ล้างที่เลือก</button>}
+          </div>
+          <input className="inp mb-2" placeholder="🔍 ค้นหาในรายการ…" value={pickQuery} onChange={(e) => setPickQuery(e.target.value)} />
+          <div className="grid max-h-56 grid-cols-3 gap-2 overflow-y-auto rounded-lg border border-line bg-s2/50 p-2 sm:grid-cols-4">
+            {filteredPickItems.map((item) => (
+              <button key={item.key} type="button" onClick={() => pick(item)}
+                className={`flex flex-col items-center gap-1 rounded-lg border p-2 text-center transition ${selectedKey === item.key ? 'border-accent bg-accent/10' : 'border-transparent hover:bg-s3'}`}>
+                <Thumb src={item.thumbnail} className="h-12 w-12" />
+                <span className="w-full truncate text-xs font-semibold" title={item.name}>{item.name}</span>
+              </button>
+            ))}
+            {!filteredPickItems.length && <p className="col-span-full py-3 text-center text-xs text-mute">ไม่พบชื่อที่ตรงกับคำค้นหา</p>}
+          </div>
+        </div>
+      )}
       <Field label="ชื่อสินค้า *">
-        <input className="inp" list="prod-name-suggest" value={name} onChange={(e) => onNameChange(e.target.value)} autoFocus />
+        <input className="inp" list="prod-name-suggest" value={name} onChange={(e) => onNameChange(e.target.value)} autoFocus={!pickItems.length} />
         <datalist id="prod-name-suggest">{nameSuggestions.map((n) => <option key={n} value={n} />)}</datalist>
       </Field>
       <div className="grid gap-x-3 sm:grid-cols-2">
