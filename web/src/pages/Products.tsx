@@ -9,7 +9,7 @@ import ProductSortList from '../components/ProductSortList';
 import { Chip, Empty, ErrorBox, MapChips, Menu, Spinner, Thumb, useConfirm, useToast } from '../components/ui';
 import { deleteProducts, errMsg, quickUpdateProduct, useCatalog, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useShopIdsOrdered } from '../lib/data';
 import { downloadCsv, fmtNum, today } from '../lib/format';
-import { emptyShopIds, filterSortProducts, type SortKey, type TypeTab } from '../lib/products';
+import { emptyShopIds, filterSortProducts, inMap, NO_MAP, type SortKey, type TypeTab } from '../lib/products';
 import { LOW_STOCK, type StockLevelFilter } from '../lib/stockCount';
 import type { Product } from '../lib/types';
 
@@ -125,7 +125,7 @@ export default function ProductsPage() {
   const accountCounts = useMemo(() => {
     const counts = new Map<string, number>();
     all.forEach((p) => {
-      if (p.mapId === selMap) {
+      if (selMap !== 'all' && inMap(p, selMap)) {
         const accountId = p.shopIdRef ?? '';
         counts.set(accountId, (counts.get(accountId) ?? 0) + 1);
       }
@@ -147,6 +147,8 @@ export default function ProductsPage() {
     : selShopId ? sortList.filter((p) => p.shopIdRef === selShopId) : sortList;
   const flags = useMemo(() => emptyShopIds(shopList, all, selMap), [shopList, all, selMap]);
   const selectedMap = mapList.find((m) => m.id === selMap);
+  // จัดเรียง/แคตตาล็อก/ค่าเริ่มต้นตอนเพิ่มสินค้า ใช้ได้เฉพาะเมื่อเลือกแมพจริง
+  const hasMap = selMap !== 'all' && selMap !== NO_MAP;
   // กำลังกรองไอดีจริงอยู่ (ไม่ใช่ "ทุกไอดี"/"ไม่ระบุไอดี") -> ล็อกไอดีนั้นให้ตอนเพิ่มสินค้าด้วย ไม่ต้องเลือกซ้ำ
   const lockedShopId = selShopId && selShopId !== '__unassigned__' ? selShopId : '';
   const detail = detailId ? all.find((p) => p.id === detailId) ?? null : null;
@@ -202,14 +204,14 @@ export default function ProductsPage() {
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-head text-2xl font-bold tracking-tight">📦 สินค้า</h1>
-          <p className="text-sm text-mute">{countText}{selectedMap && ` · ${selectedMap.icon ?? ''} ${selectedMap.name}`}</p>
+          <p className="text-sm text-mute">{countText}{selectedMap && ` · ${selectedMap.icon ?? ''} ${selectedMap.name}`}{selMap === NO_MAP && ' · ❔ ไม่ระบุแมพ'}</p>
         </div>
         <div className="flex items-center gap-2">
           {canEdit && (
             <button
               className={`btn btn-sm ${sortMode ? 'btn-p' : 'btn-g'}`}
-              disabled={!sortMode && selMap === 'all'}
-              title={!sortMode && selMap === 'all' ? 'เลือกแมพก่อน จึงจะจัดเรียงสินค้าได้' : undefined}
+              disabled={!sortMode && !hasMap}
+              title={!sortMode && !hasMap ? 'เลือกแมพก่อน จึงจะจัดเรียงสินค้าได้' : undefined}
               onClick={toggleSortMode}
             >
               {sortMode ? '✅ เสร็จสิ้นการจัดเรียง' : '↕️ จัดเรียงสินค้า'}
@@ -218,8 +220,8 @@ export default function ProductsPage() {
           {!sortMode && (
             <button
               className="btn btn-g btn-sm"
-              disabled={selMap === 'all'}
-              title={selMap === 'all' ? 'เลือกแมพก่อน จึงจะเปิดแคตตาล็อกของแมพนั้นได้' : undefined}
+              disabled={!hasMap}
+              title={!hasMap ? 'เลือกแมพก่อน จึงจะเปิดแคตตาล็อกของแมพนั้นได้' : undefined}
               onClick={() => setCatalogOpen(true)}
             >
               📋 แคตตาล็อก
@@ -236,7 +238,7 @@ export default function ProductsPage() {
       </div>
 
       <div className="mb-4">
-        <MapChips maps={mapList} counts={counts} total={all.length} selected={selMap} onSelect={(id) => { setSelMap(id); setSelShopId(''); resetView(); if (id === 'all') setSortMode(false); }} />
+        <MapChips maps={mapList} counts={counts} total={all.length} noMapCount={all.filter((p) => !p.mapId).length} selected={selMap} onSelect={(id) => { setSelMap(id); setSelShopId(''); resetView(); if (id === 'all' || id === NO_MAP) setSortMode(false); }} />
       </div>
 
       {selMap !== 'all' && (
@@ -365,7 +367,7 @@ export default function ProductsPage() {
       )}
 
       {form && (
-        <ProductForm key={form.product?.id ?? 'new'} product={form.product} defaultMapId={selMap} defaultShopIdRef={lockedShopId} maps={mapList} shops={shopList}
+        <ProductForm key={form.product?.id ?? 'new'} product={form.product} defaultMapId={hasMap ? selMap : 'all'} defaultShopIdRef={lockedShopId} maps={mapList} shops={shopList}
           products={all} ghosts={ghosts.data ?? []} catalog={catalog.data ?? []} onClose={() => setForm(null)} />
       )}
       {detail && (
@@ -373,7 +375,7 @@ export default function ProductsPage() {
           canEdit={canEdit} canDelete={canDel} onClose={() => setDetailId(null)}
           onEdit={() => { setDetailId(null); setForm({ product: detail }); }} onDelete={() => void remove([detail.id])} />
       )}
-      {bulk && <BulkProducts maps={mapList} shops={shopList} products={all} catalog={catalog.data ?? []} defaultMapId={selMap} defaultShopId={lockedShopId} onClose={() => setBulk(false)} />}
+      {bulk && <BulkProducts maps={mapList} shops={shopList} products={all} catalog={catalog.data ?? []} defaultMapId={hasMap ? selMap : 'all'} defaultShopId={lockedShopId} onClose={() => setBulk(false)} />}
       {catalogOpen && selectedMap && (
         <ProductCatalogManager map={selectedMap} canAdd={can('products', 'add')} canEdit={canEdit} canDel={canDel} onClose={() => setCatalogOpen(false)} />
       )}

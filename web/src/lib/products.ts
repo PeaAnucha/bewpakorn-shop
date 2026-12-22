@@ -8,10 +8,14 @@ export interface ProductFilter {
   q: string;
   status: string; // '' | 'active' | 'inactive'
   type: TypeTab;
-  mapId: string; // 'all' หรือ id
+  mapId: string; // 'all' | NO_MAP | id
   sort: SortKey;
   stock?: StockLevelFilter;
 }
+
+/** ค่าตัวกรองแมพสำหรับสินค้าที่ไม่มีแมพ (เช่น แมพเดิมถูกลบไปแล้ว) */
+export const NO_MAP = '__no_map__';
+export const inMap = (p: { mapId: string | null }, mapId: string) => mapId === 'all' || (mapId === NO_MAP ? !p.mapId : p.mapId === mapId);
 
 const th = (a: string, b: string) => a.localeCompare(b, 'th');
 const orderNum = (p: { sortOrder: number | null }) => (p.sortOrder === null ? 9999 : p.sortOrder);
@@ -53,7 +57,7 @@ export function filterSortProducts(products: Product[], maps: MapRow[], shopIds:
   const shopText = (id: string | null) => shopIds.find((s) => s.id === id)?.shopId ?? '';
   const q = f.q.toLowerCase().trim();
   let list = products;
-  if (f.mapId !== 'all') list = list.filter((p) => p.mapId === f.mapId);
+  if (f.mapId !== 'all') list = list.filter((p) => inMap(p, f.mapId));
   if (q) {
     list = list.filter(
       (p) =>
@@ -75,7 +79,7 @@ export function filterSortProducts(products: Product[], maps: MapRow[], shopIds:
  * ไอดีเดียวขายได้หลายแมพ (shop_ids.map_id เป็นแค่ค่าเริ่มต้น) จึงตรวจทุกไอดีที่มีสินค้าในแมพนั้นด้วย
  */
 export function emptyShopIds(shopIds: ShopIdRow[], products: Product[], mapId: string) {
-  const relevant = mapId === 'all' ? products : products.filter((p) => p.mapId === mapId);
+  const relevant = products.filter((p) => inMap(p, mapId));
   const empty: ShopIdRow[] = [];
   const outOfStock: ShopIdRow[] = [];
   for (const s of shopIds) {

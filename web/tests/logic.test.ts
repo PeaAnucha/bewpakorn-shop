@@ -5,7 +5,7 @@ import { calcBundle } from '../src/lib/bundle.ts';
 import { cleanPerms, toggleAction } from '../src/lib/perms.ts';
 import { userSetCommand } from '../src/lib/cmd.ts';
 import { onlineUserIds } from '../src/lib/presence.ts';
-import { buildPickItems, duplicateKey, emptyShopIds, filterSortProducts, mergeIntoGlobal, orderShopIds } from '../src/lib/products.ts';
+import { buildPickItems, duplicateKey, emptyShopIds, filterSortProducts, mergeIntoGlobal, NO_MAP, orderShopIds } from '../src/lib/products.ts';
 
 const P = (o: any) => ({ id: 'x', name: 'x', mapId: null, shopIdRef: null, stock: 0, description: null, status: 'active', thumbnail: null,
   isBundle: false, bundleItems: [], sortOrder: null, createdAt: '', updatedAt: '', ...o });
@@ -51,6 +51,16 @@ test('filterSortProducts filters and sorts', () => {
   assert.deepEqual(filterSortProducts(list, maps, shops, { ...F, type: 'normal' }).map((p) => p.id).sort(), ['1', '2']);
   assert.deepEqual(filterSortProducts(list, maps, shops, { ...F, status: 'inactive' }).map((p) => p.id), ['2']);
   assert.deepEqual(filterSortProducts(list, maps, shops, { ...F, mapId: 'm2' }).map((p) => p.id), ['3']);
+});
+
+test('NO_MAP filter lists only products whose map was removed', () => {
+  const F = { q: '', status: '', type: 'all', mapId: NO_MAP, sort: 'name' } as const;
+  const orphan = P({ id: '4', name: 'ของแมพเก่า', mapId: null, shopIdRef: 's2', stock: 0 });
+  assert.deepEqual(filterSortProducts(list, maps, shops, F), []);
+  assert.deepEqual(filterSortProducts([...list, orphan], maps, shops, F).map((p) => p.id), ['4']);
+  assert.deepEqual(filterSortProducts([...list, orphan], maps, shops, { ...F, mapId: 'm1' }).map((p) => p.id).sort(), ['1', '2']);
+  const flags = emptyShopIds(shops, [...list, orphan], NO_MAP);
+  assert.deepEqual([flags.empty.length, flags.outOfStock.map((s) => s.id)], [0, ['s2']]);
 });
 
 test('buildPickItems merges catalog and existing products by name', () => {

@@ -1,6 +1,7 @@
 import { Component, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { errMsg } from '../lib/data';
+import { NO_MAP } from '../lib/products';
 import type { MapRow } from '../lib/types';
 
 // ───────── Toast ─────────
@@ -211,9 +212,10 @@ export const Chip = ({ children, tone = 'default', className = '' }: { children:
  * แถบเลือกแมพ (ชิป) พร้อมจำนวน: ปกติแสดงแถวเดียว ถ้าชิปเกินแถวจะมีปุ่ม "ดูทั้งหมด" กางทุกอันออกมา
  * (ไม่ใช้การเลื่อนแนวนอนที่ซ่อนแถบเลื่อน เพราะเมาส์เลื่อนไม่ได้)
  */
-export function MapChips({ maps, counts, total, selected, onSelect }: {
-  maps: MapRow[]; counts: Record<string, number>; total: number; selected: string; onSelect: (id: string) => void;
+export function MapChips({ maps, counts, total, noMapCount = 0, selected, onSelect }: {
+  maps: MapRow[]; counts: Record<string, number>; total: number; noMapCount?: number; selected: string; onSelect: (id: string) => void;
 }) {
+  const showNoMap = noMapCount > 0 || selected === NO_MAP;
   const [expanded, setExpanded] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const [rowH, setRowH] = useState(36);
@@ -232,7 +234,7 @@ export function MapChips({ maps, counts, total, selected, onSelect }: {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [maps.length, total]);
+  }, [maps.length, total, showNoMap]);
 
   // แถวเดียวตอนย่อ: เลื่อนไปแถวที่มีแมพที่เลือกอยู่ ไม่งั้นจะไม่รู้ว่าเลือกแมพไหน (เช่นตอนนับสต็อกแล้วระบบพาไปแมพถัดไป)
   useLayoutEffect(() => {
@@ -253,10 +255,11 @@ export function MapChips({ maps, counts, total, selected, onSelect }: {
             {m.icon} {m.name}{count(counts[m.id] ?? 0, selected === m.id)}
           </button>
         ))}
+        {showNoMap && <button type="button" aria-pressed={selected === NO_MAP} className={cls(selected === NO_MAP)} onClick={() => onSelect(NO_MAP)}>❔ ไม่ระบุแมพ{count(noMapCount, selected === NO_MAP)}</button>}
       </div>
       {(overflow || expanded) && (
         <button className="btn btn-g btn-sm shrink-0 !normal-case" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
-          {expanded ? 'ย่อ ▴' : `ดูทั้งหมด (${maps.length + 1}) ▾`}
+          {expanded ? 'ย่อ ▴' : `ดูทั้งหมด (${maps.length + (showNoMap ? 2 : 1)}) ▾`}
         </button>
       )}
     </div>

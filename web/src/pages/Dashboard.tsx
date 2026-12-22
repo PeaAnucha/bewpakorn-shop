@@ -82,9 +82,9 @@ export default function Dashboard() {
         {stats.map((t, index) => <Stat key={t.table} {...t} index={index} />)}
       </div>
 
-      {canViewProducts && <div className="mt-5 grid gap-4 xl:grid-cols-2">
+      {canViewProducts && <div className="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-2">
         <section className="card dashboard-reveal !p-0" style={{ '--dashboard-delay': '340ms' } as CSSProperties}>
-          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+          <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
             <div>
               <h2 className="font-head text-lg font-bold text-white">🕘 รายการเปลี่ยนสต็อกล่าสุด</h2>
               <p className="text-xs text-mute">แสดงประวัติย้อนหลัง 3 วัน</p>
@@ -109,9 +109,9 @@ export default function Dashboard() {
                 </div>}
         </section>
 
-        <div className="grid content-start gap-4">
+        <div className="grid grid-cols-1 content-start gap-4">
           <section className="card dashboard-reveal !p-0" style={{ '--dashboard-delay': '410ms' } as CSSProperties}>
-            <div className="flex items-center justify-between border-b border-line px-4 py-3">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
               <div>
                 <h2 className="font-head text-lg font-bold text-white">⚠️ สินค้าใกล้หมด</h2>
                 <p className="text-xs text-mute">สต็อกเหลือ {LOW_STOCK} ชิ้นหรือน้อยกว่า{lowStockAll.length > 0 && ` · ทั้งหมด ${fmtNum(lowStockAll.length)} รายการ`}</p>

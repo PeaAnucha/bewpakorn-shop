@@ -610,7 +610,7 @@ export default function StockCountPage() {
             {saving === 'skip' || saving === 'restore' ? 'กำลังบันทึก…' : skippedMapIds.has(mapF) ? '↩️ นำแมพกลับมานับ' : '⏭ ข้ามแมพนี้'}
           </button>}
         </div>
-        <MapChips maps={mapList} counts={mapCounts} total={Object.values(mapCounts).reduce((sum, n) => sum + n, 0)} selected={mapF || 'all'} onSelect={(id) => updateFilters({ mapF: id === 'all' ? '' : id, acctF: '', productCountF: 'pending', ghostCountF: 'pending' })} />
+        <MapChips maps={mapList} counts={mapCounts} total={(products.data ?? []).filter((p) => p.status !== 'inactive').length} selected={mapF || 'all'} onSelect={(id) => updateFilters({ mapF: id === 'all' ? '' : id, acctF: '', productCountF: 'pending', ghostCountF: 'pending' })} />
       </section>
       <section className="mb-3 rounded-lg border border-sky-300/20 bg-[#10171b]/75 p-3" aria-label="เลือก Account ID">
         <div className="mb-2"><h2 className="m-0 text-sm font-bold text-white">🔑 2. เลือก Account ID</h2><p className="mb-0 mt-0.5 text-xs text-mute">แสดงเฉพาะ Account ที่มีสินค้าในแมพที่เลือก</p></div>
