@@ -60,6 +60,11 @@ export default function RolesTab() {
   const dirty = draft !== null && JSON.stringify(cleanPerms(draft)) !== JSON.stringify(saved);
   const usersOf = (name: string) => (users.data ?? []).filter((u) => u.roles.includes(name)).length;
 
+  async function changeRole(next: string) {
+    if (dirty && !await confirmDialog({ title: 'มีการแก้ไขที่ยังไม่บันทึก', message: 'เปลี่ยนไป Role อื่นแล้วสิทธิ์ที่แก้ไว้จะหายไป', confirmLabel: 'ทิ้งการแก้ไข', danger: true })) return;
+    setRole(next);
+    setDraft(null);
+  }
   async function save() {
     setSaving(true);
     try {
@@ -94,9 +99,9 @@ export default function RolesTab() {
                   <span className="rounded-md px-2.5 py-1 text-sm font-bold" style={roleStyle(r.color)}>{r.label}</span>
                   <code className="rounded bg-s3 px-1.5 py-0.5 text-xs text-mute">{r.name}</code>
                   <span className="flex-1 text-xs text-mute">{n} ผู้ใช้{r.name === 'admin' && ' · มีสิทธิ์ทั้งหมดเสมอ'}</span>
-                  <button className="btn btn-g !px-2 !py-1 text-xs" onClick={() => setForm(r)}>✏️</button>
-                  <button className="btn !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25 disabled:opacity-30" disabled={builtin || n > 0}
-                    title={builtin ? 'Role ในระบบ ลบไม่ได้' : n > 0 ? 'ยังมีผู้ใช้อยู่ ลบไม่ได้' : 'ลบ'} onClick={() => remove(r)}>🗑️</button>
+                  <button className="btn btn-g !px-2 !py-1 text-xs" title="แก้ไข" aria-label={`แก้ไข Role ${r.label}`} onClick={() => setForm(r)}>✏️</button>
+                  <button className="btn !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25 disabled:opacity-30" disabled={builtin || n > 0 || !users.data}
+                    title={builtin ? 'Role ในระบบ ลบไม่ได้' : n > 0 ? 'ยังมีผู้ใช้อยู่ ลบไม่ได้' : 'ลบ'} aria-label={`ลบ Role ${r.label}`} onClick={() => void remove(r)}>🗑️</button>
                 </div>
               );
             })}
@@ -107,7 +112,7 @@ export default function RolesTab() {
       <div className="card">
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <h2 className="font-head text-xl font-bold tracking-tight">🔐 สิทธิ์ของ Role</h2>
-          <select className="inp !w-auto min-w-[180px]" value={current} onChange={(e) => { setRole(e.target.value); setDraft(null); }}>
+          <select className="inp !w-auto min-w-[180px]" value={current} aria-label="เลือก Role" onChange={(e) => void changeRole(e.target.value)}>
             {editable.map((r) => <option key={r.id} value={r.name}>{r.label || r.name}</option>)}
           </select>
         </div>

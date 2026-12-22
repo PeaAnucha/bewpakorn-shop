@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useStockHistory } from '../lib/data';
+import { useAuth } from '../auth/AuthProvider';
+import { errMsg, useStockHistory } from '../lib/data';
 import { fmtNum } from '../lib/format';
 import type { StockHistoryEntry } from '../lib/types';
 
@@ -33,6 +34,7 @@ function changeLabel(entry: StockHistoryEntry) {
 }
 
 export default function HistoryPage() {
+  const { can } = useAuth();
   const history = useStockHistory(true, true);
   const [query, setQuery] = useState('');
   const [action, setAction] = useState<ActionFilter>('all');
@@ -60,7 +62,7 @@ export default function HistoryPage() {
         .some((value) => value.toLocaleLowerCase().includes(needle));
       const date = bangkokDateKey(new Date(entry.createdAt));
       const matchesActor = actor === '' || (actor === UNKNOWN_ACTOR ? !entry.actorUsername : entry.actorUsername === actor);
-      return matchesQuery && date >= startDate && date <= endDate
+      return matchesQuery && date >= startDate && (!endDate || date <= endDate) // ล้างช่องวันที่ = ไม่จำกัด
         && (action === 'all' || entry.action === action)
         && (itemType === 'all' || entry.itemType === itemType)
         && matchesActor;
@@ -74,7 +76,7 @@ export default function HistoryPage() {
           <h1 className="font-head text-3xl font-bold tracking-tight text-white">🕘 ประวัติเปลี่ยนสต็อก</h1>
           <p className="mt-1 text-sm text-mute">ค้นหาชื่อสินค้า ไอดีสินค้า หรือผู้แก้ไข · เก็บประวัติย้อนหลัง 3 วัน</p>
         </div>
-        <Link to="/stockcount" className="btn btn-g btn-sm">ไปหน้านับสต็อก →</Link>
+        {can('stockcount', 'view') && <Link to="/stockcount" className="btn btn-g btn-sm">ไปหน้านับสต็อก →</Link>}
       </div>
 
       <section className="card !p-0">
@@ -84,7 +86,7 @@ export default function HistoryPage() {
             <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2">🔍</span>
             <input className="inp w-full pl-10" placeholder="ค้นหาชื่อสินค้า, ไอดี หรือผู้แก้ไข…" value={query} onChange={(event) => setQuery(event.target.value)} />
           </label>
-          <select className="inp sm:w-52" aria-label="กรองประเภทประวัติ" value={action} onChange={(event) => setAction(event.target.value as ActionFilter)}>
+          <select className="inp" aria-label="กรองประเภทประวัติ" value={action} onChange={(event) => setAction(event.target.value as ActionFilter)}>
             <option value="all">ทุกประเภท</option>
             <option value="created">เพิ่มสินค้า</option>
             <option value="updated">แก้ไขสต็อก</option>
@@ -114,7 +116,7 @@ export default function HistoryPage() {
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <label className="flex items-center gap-2 text-mute">ตั้งแต่
               <input className="inp !w-auto" type="date" aria-label="วันที่เริ่มต้น" min={earliestDate} max={today} value={startDate}
-                onChange={(event) => { const value = event.target.value; setStartDate(value); if (value > endDate) setEndDate(value); }} />
+                onChange={(event) => { const value = event.target.value; setStartDate(value); if (endDate && value > endDate) setEndDate(value); }} />
             </label>
             <span className="text-mute">ถึง</span>
             <label className="sr-only" htmlFor="history-end-date">วันที่สิ้นสุด</label>
@@ -124,7 +126,7 @@ export default function HistoryPage() {
         </div>
         <div className="border-b border-line/70 px-4 py-2 text-xs text-mute">พบ {filtered.length} จาก {history.data?.length ?? 0} รายการ</div>
         {history.isLoading ? <div className="p-5 text-sm text-mute">กำลังโหลดประวัติ…</div>
-          : history.error ? <div className="p-5 text-sm text-danger">โหลดประวัติไม่ได้</div>
+          : history.error ? <div className="p-5 text-sm text-danger">โหลดประวัติไม่ได้: {errMsg(history.error)}</div>
             : filtered.length === 0 ? <div className="p-8 text-center text-sm text-mute">{history.data?.length ? 'ไม่พบประวัติที่ตรงกับคำค้น' : 'ยังไม่มีประวัติในช่วง 3 วันที่ผ่านมา'}</div>
               : <div className="divide-y divide-line/60 px-4">
                 {filtered.map((entry) => <article key={entry.id} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">

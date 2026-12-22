@@ -9,6 +9,8 @@
 }
 
 html, body, #root { min-height: 100%; }
+/* จองที่ให้แถบเลื่อนไว้เสมอ หน้าจึงไม่ขยับซ้ายขวาตอนเปิดหน้าต่างหรือสลับหน้า */
+html { scrollbar-gutter: stable; color-scheme: dark; background: #0d100e; }
 body { @apply bg-bg font-sans text-ink antialiased; line-height: 1.5; }
 input[type='checkbox'] { accent-color: #1DB954; }
 code, pre { @apply font-mono; }
@@ -79,7 +81,7 @@ code, pre { @apply font-mono; }
 .sidebar-icon { display: inline-block; transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
 .sidebar-link:hover .sidebar-icon, .sidebar-link:focus-visible .sidebar-icon { transform: translateY(-2px) scale(1.15); }
 .sidebar-link:focus-visible { outline: 2px solid #86efac; outline-offset: -2px; }
-.dashboard-motion .card { transition: translate 200ms ease, scale 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
+.dashboard-motion .card { transition: translate 200ms ease, border-color 180ms ease, box-shadow 180ms ease; }
 @media (hover: hover) and (pointer: fine) {
   .dashboard-motion .card:hover { translate: 0 -4px; }
 }
@@ -193,7 +195,8 @@ code, pre { @apply font-mono; }
   background: radial-gradient(ellipse at 35% 28%, #adb0a8 0%, #64675f 55%, #363934 100%);
   box-shadow: 0 0 6px rgba(255, 215, 155, 0.08);
 }
-@media (max-width: 1400px), (max-height: 560px) {
+/* เนื้อหากว้างสุด 1152px + เมนู 240px: จอแคบกว่านี้โคมจะห้อยทับปุ่มมุมขวาบน จึงย่อเป็นปุ่มมุมล่าง */
+@media (max-width: 1760px), (max-height: 560px) {
   .hanging-light {
     top: auto;
     right: 12px;
@@ -225,7 +228,7 @@ code, pre { @apply font-mono; }
 }
 @media (prefers-reduced-motion: reduce) {
   .card, .login-card, .product-card { animation: none !important; }
-  .card, .product-card { transition: none !important; scale: none !important; }
+  .card, .product-card { transition: none !important; }
   .btn, .icon-btn, .sidebar-link { transition: none !important; }
   .login-card::before, .login-card::after { animation: none !important; }
 }
@@ -237,7 +240,7 @@ code, pre { @apply font-mono; }
   /* แผงกระจกฝ้า โปร่งแสงและเบลอฉากหลังแบบ iPad */
   .card {
     @apply rounded-lg p-5;
-    transition: scale 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
     animation: card-enter 380ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
     background: rgba(35, 35, 35, 0.72);
     border: 1px solid rgba(255, 255, 255, 0.1);
@@ -246,7 +249,6 @@ code, pre { @apply font-mono; }
     backdrop-filter: blur(16px) saturate(140%);
   }
   .card:hover {
-    scale: 1.012;
     border-color: rgba(190, 242, 100, 0.2);
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
   }
@@ -299,9 +301,7 @@ code, pre { @apply font-mono; }
   }
   .product-card {
     animation: product-card-enter 540ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
-    background: rgba(35, 39, 36, 0.72);
-    -webkit-backdrop-filter: blur(14px) saturate(125%);
-    backdrop-filter: blur(14px) saturate(125%);
+    background: rgba(35, 39, 36, 0.86); /* ไม่ใช้ backdrop-filter: มีหลายร้อยการ์ดต่อหน้า ทำให้เลื่อนหน้ากระตุก */
   }
   .modal-glass-panel {
     border: 1px solid rgba(205, 255, 220, 0.14);
@@ -321,23 +321,3 @@ code, pre { @apply font-mono; }
   /* ตัวเลือก (select) ขนาดกะทัดรัดสำหรับแถบกรอง */
   .sel { @apply inp !w-auto cursor-pointer; }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

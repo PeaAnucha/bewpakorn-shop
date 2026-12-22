@@ -1,3 +1,9 @@
+# ระบบหลังร้าน: กันเว็บอื่นเอาไปฝังใน iframe หลอกให้กด และไม่ส่ง URL ภายในไปเว็บอื่น
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
+
 # ไฟล์ใน /assets มีรหัส hash ในชื่อไฟล์ (เปลี่ยนชื่อทุกครั้งที่เนื้อหาเปลี่ยน) จึงให้เบราว์เซอร์เก็บแคชได้ยาวโดยไม่ต้องถามเซิร์ฟเวอร์ซ้ำ
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

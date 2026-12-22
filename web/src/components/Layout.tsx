@@ -4,25 +4,19 @@ import { useAuth } from '../auth/AuthProvider';
 import { NAV } from '../nav';
 import { supabase } from '../lib/supabase';
 import { useAccountPresence, useAppUsers } from '../lib/data';
+import { onlineUserIds } from '../lib/presence';
 import ChangePin from './ChangePin';
 import HangingLight from './HangingLight';
 import ProfileAvatarModal from './ProfileAvatarModal';
 import StaticBackground from './StaticBackground';
 import useLiquidGlassSurfaces from './useLiquidGlassSurfaces';
-import { Spinner } from './ui';
+import { Avatar, ErrorBoundary, Spinner } from './ui';
 
 function formatLastOnline(value: string | undefined) {
   if (!value) return 'ยังไม่เคยออนไลน์';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'ไม่ทราบเวลา';
   return new Intl.DateTimeFormat('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(date);
-}
-function Avatar({ src, name }: { src: string | null; name: string }) {
-  const [bad, setBad] = useState(false);
-  if (!src || bad) {
-    return <div className="flex h-14 w-14 items-center justify-center rounded-full bg-accent/20 text-xl font-bold text-accent md:h-16 md:w-16 md:text-2xl">{name.slice(0, 1).toUpperCase()}</div>;
-  }
-  return <img src={src} alt="" onError={() => setBad(true)} className="h-14 w-14 rounded-full object-cover md:h-16 md:w-16" />;
 }
 
 export default function Layout() {
@@ -40,17 +34,17 @@ export default function Layout() {
   const isAdmin = !!profile?.isAdmin;
   const statusAccounts = useAppUsers(isAdmin);
   const statusRecords = useAccountPresence(isAdmin);
-  const onlineAccountIds = useMemo(() => {
-    const now = Date.now();
-    return new Set((statusRecords.data ?? [])
-      .filter((record) => {
-        const age = now - Date.parse(record.lastSeenAt);
-        return age >= 0 && age <= 90_000;
-      })
-      .map((record) => record.userId));
-  }, [statusRecords.data]);
+  const onlineAccountIds = useMemo(() => onlineUserIds(statusRecords.data ?? []), [statusRecords.data]);
   const accountList = statusAccounts.data ?? [];
   const statusError = !!(statusAccounts.error || statusRecords.error);
+
+  // เปลี่ยนหน้าแล้วเริ่มจากบนสุด และชื่อแท็บตรงกับหน้าที่เปิด
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    const page = NAV.find((n) => `/${n.path}` === location.pathname);
+    document.title = page ? `${page.label} · BewStock` : 'BewStock';
+    return () => { document.title = 'BewStock'; };
+  }, [location.pathname]);
 
   useEffect(() => {
     if (!profile?.id) return;
@@ -66,7 +60,6 @@ export default function Layout() {
     const interval = window.setInterval(() => { void sendHeartbeat(); }, 30_000);
     return () => window.clearInterval(interval);
   }, [profile?.id]);
-
 
   useEffect(() => {
     if (!navOrderKey) return;
@@ -119,23 +112,22 @@ export default function Layout() {
     setNavOrder([...current, ...hiddenPaths]);
   }
 
-
   return (
     <div ref={rootRef} className="vanta-page flex min-h-screen flex-col md:flex-row">
       <StaticBackground theme="app" />
       <HangingLight profileId={profile?.id} />
       <aside ref={surfaceCallbacks[0]} className="liquid-surface liquid-surface-sidebar relative z-10 backdrop-blur-sm md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col">
-        <div className="flex items-center justify-between px-4 py-4 md:block">
-          <div className="flex items-center gap-2 font-head text-lg font-extrabold text-accent">
-            <img src="/brand-logo.jpg" alt="Bewpakorn Shop" className="h-10 w-10 rounded-lg object-cover" />
-            <span>BewpakornShop</span>
+        <div className="flex items-center justify-between gap-3 px-4 py-3 md:block md:py-4">
+          <div className="flex min-w-0 items-center gap-2 font-head text-sm font-extrabold text-accent sm:text-lg">
+            <img src="/brand-logo.jpg" alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+            <span className="truncate">BewpakornShop</span>
           </div>
-          <div className="mt-0 flex items-center gap-2 md:mt-4">
-            <Avatar src={profile?.avatarUrl ?? null} name={profile?.displayName ?? '?'} />
+          <div className="flex shrink-0 items-center gap-2 md:mt-4 md:shrink">
+            <Avatar src={profile?.avatarUrl} name={profile?.displayName ?? '?'} className="h-11 w-11 text-lg md:h-16 md:w-16 md:text-2xl" />
             <div className="text-sm leading-tight">
               <div className="font-bold">{profile?.displayName}</div>
               <div className="text-xs text-mute">{profile?.roles.join(', ')}</div>
-              <button type="button" className="mt-1 text-xs font-semibold text-accent hover:underline" onClick={() => setAvatarOpen(true)}>🖼️ เปลี่ยนรูปของฉัน</button>
+              <button type="button" className="mt-1 whitespace-nowrap text-xs font-semibold text-accent hover:underline" aria-label="เปลี่ยนรูปของฉัน" onClick={() => setAvatarOpen(true)}>🖼️ เปลี่ยนรูป<span className="hidden md:inline">ของฉัน</span></button>
             </div>
           </div>
         </div>
@@ -172,14 +164,15 @@ export default function Layout() {
           ))}
           </div>
         </nav>
-              <div className="shrink-0 border-t border-white/10 px-3 pt-2 pb-3">
-          {isAdmin && <section aria-label="สถานะบัญชี" className="mb-2">
+        <div className="shrink-0 border-t border-white/10 px-3 pt-2 pb-3">
+          {/* มือถือ: ดูสถานะได้ที่หน้าพนักงาน ไม่ต้องกินที่หัวทุกหน้า */}
+          {isAdmin && <section aria-label="สถานะบัญชี" className="mb-2 hidden md:block">
             <div className="mb-1 flex items-center justify-between px-2 text-xs font-semibold">
               <span className="text-white">สถานะบัญชี</span>
               <span className={statusError ? 'text-warn' : 'text-mute'}>{statusError ? 'ยังไม่พร้อม' : statusAccounts.isLoading || statusRecords.isLoading ? 'กำลังตรวจ…' : `${onlineAccountIds.size}/${accountList.length} ออนไลน์`}</span>
             </div>
             <div className="max-h-36 space-y-0.5 overflow-y-auto rounded-lg bg-black/20 p-1">
-              {statusError ? <p className="px-2 py-1.5 text-xs text-warn">รัน migration 013_account_presence.sql ใน Supabase ก่อน</p>
+              {statusError ? <p className="px-2 py-1.5 text-xs text-warn">โหลดสถานะไม่สำเร็จ ระบบจะลองใหม่ให้อัตโนมัติ</p>
                 : statusAccounts.isLoading || statusRecords.isLoading ? <p className="px-2 py-1.5 text-xs text-mute">กำลังโหลดสถานะ…</p>
                   : accountList.length === 0 ? <p className="px-2 py-1.5 text-xs text-mute">ยังไม่มีบัญชี</p>
                     : [...accountList].sort((a, b) => Number(onlineAccountIds.has(b.id)) - Number(onlineAccountIds.has(a.id)) || (a.displayName || a.username).localeCompare(b.displayName || b.username)).map((account) => {
@@ -196,38 +189,25 @@ export default function Layout() {
                     })}
             </div>
           </section>}
-          <div className="flex flex-col gap-1">
-            <button onClick={() => setPinOpen(true)} className="btn btn-g btn-sm w-full">🔒 เปลี่ยน PIN</button>
-            <button onClick={signOut} className="btn btn-g btn-sm w-full">ออกจากระบบ</button>
+          <div className="flex gap-1 md:flex-col">
+            <button type="button" onClick={() => setPinOpen(true)} className="btn btn-g btn-sm w-full">🔒 เปลี่ยน PIN</button>
+            <button type="button" onClick={() => void signOut()} className="btn btn-g btn-sm w-full">ออกจากระบบ</button>
           </div>
         </div>
       </aside>
       <main className="relative z-10 min-w-0 flex-1 p-4 md:p-8">
         {/* Suspense อยู่นอกกล่องที่มีแอนิเมชัน: ระหว่างโหลดโค้ดหน้าแสดง Spinner เฉยๆ
             แล้วค่อยเล่นแอนิเมชันเข้าหน้าครั้งเดียวตอนเนื้อหาจริงขึ้น */}
-        <Suspense fallback={<div className="mx-auto max-w-6xl"><Spinner /></div>}>
-          <div key={location.pathname} className="page-enter mx-auto max-w-6xl">
-            <Outlet />
-          </div>
-        </Suspense>
+        <ErrorBoundary key={location.pathname}>
+          <Suspense fallback={<div className="mx-auto max-w-6xl"><Spinner /></div>}>
+            <div className="page-enter mx-auto max-w-6xl">
+              <Outlet />
+            </div>
+          </Suspense>
+        </ErrorBoundary>
       </main>
       {pinOpen && <ChangePin onClose={() => setPinOpen(false)} />}
       {avatarOpen && <ProfileAvatarModal onClose={() => setAvatarOpen(false)} />}
     </div>
   );
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

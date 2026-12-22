@@ -59,15 +59,17 @@ function BulkForm({ maps, existing, defaultMap, onClose }: { maps: MapRow[]; exi
     const seen = new Set(existing.map((s) => s.shopId.toLowerCase()));
     const items: ShopIdInput[] = [];
     let dup = 0;
+    let unknownMap = 0;
     for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
       const [sid = '', pw = '', note = '', mp = ''] = line.split(',').map((s) => s.trim());
       if (!sid) continue;
       if (seen.has(sid.toLowerCase())) { dup++; continue; }
       seen.add(sid.toLowerCase());
       const lineMap = mp ? maps.find((m) => m.id === mp || m.name.toLowerCase() === mp.toLowerCase())?.id ?? '' : '';
+      if (mp && !lineMap) unknownMap++;
       items.push({ shopId: sid, password: pw, note, mapId: lineMap || mapId });
     }
-    return { items, dup };
+    return { items, dup, unknownMap };
   }, [text, mapId, maps, existing]);
 
   async function submit() {
@@ -95,6 +97,7 @@ function BulkForm({ maps, existing, defaultMap, onClose }: { maps: MapRow[]; exi
       </Field>
       <p className="text-sm text-mute">
         จะเพิ่ม <b className="text-accent">{parsed.items.length}</b> รายการ{parsed.dup > 0 && <span className="text-warn"> · ข้าม {parsed.dup} รายการที่ซ้ำ</span>}
+        {parsed.unknownMap > 0 && <span className="text-warn"> · {parsed.unknownMap} รายการระบุแมพที่ไม่มีในระบบ จะใช้แมพเริ่มต้นแทน</span>}
       </p>
     </Modal>
   );
@@ -119,9 +122,11 @@ function ApplyCatalogModal({ shop, maps, catalogCounts, onClose }: {
       const result = await applyCatalogToShopId(shop.id, map.id);
       await refresh('products');
       setDone((d) => new Set(d).add(map.id));
+      // result.skipped นับรายการที่เพิ่งสร้างรวมไปด้วย (ฐานข้อมูลตรวจหลังเพิ่มแล้ว) จึงคำนวณจำนวนที่ข้ามเอง
+      const skipped = Math.max(0, (catalogCounts.get(map.id) ?? 0) - result.inserted);
       toast(
         result.inserted
-          ? `${map.icon ?? ''} ${map.name}: สร้างสินค้าแล้ว ${result.inserted} รายการ ✅${result.skipped.length ? ` · ข้าม ${result.skipped.length} รายการที่มีอยู่แล้ว` : ''}`
+          ? `${map.icon ?? ''} ${map.name}: สร้างสินค้าแล้ว ${result.inserted} รายการ ✅${skipped ? ` · ข้าม ${skipped} รายการที่มีอยู่แล้ว` : ''}`
           : `${map.icon ?? ''} ${map.name}: ไม่มีรายการใหม่ให้สร้าง · ไอดีนี้มีสินค้าตามแคตตาล็อกครบแล้ว`,
         result.inserted ? 'success' : 'info',
       );
@@ -129,7 +134,7 @@ function ApplyCatalogModal({ shop, maps, catalogCounts, onClose }: {
   }
 
   return (
-    <Modal title={`📋 ดึงจากแคตตาล็อก · 🔑 ${shop.shopId}`} onClose={onClose} footer={<button className="btn btn-g" onClick={onClose}>ปิด</button>}>
+    <Modal title={`📥 ดึงจากแคตตาล็อก · 🔑 ${shop.shopId}`} onClose={onClose} footer={<button className="btn btn-g" onClick={onClose}>ปิด</button>}>
       <p className="mb-3 text-sm text-mute">
         เลือกแมพที่จะดึงแคตตาล็อกมาสร้างเป็นสินค้าให้ไอดีนี้ ไอดีเดียวเลือกได้หลายแมพทีละแมพ (เพราะไอดีเดียวมีสินค้าได้หลายแมพพร้อมกัน) สต็อกเริ่มที่ 0 รอใส่เอง รายการที่ชื่อซ้ำกับสินค้าที่มีอยู่แล้วของไอดีนี้จะถูกข้าม
       </p>
@@ -138,7 +143,7 @@ function ApplyCatalogModal({ shop, maps, catalogCounts, onClose }: {
       ) : (
         <div className="space-y-1.5">
           {eligible.map((m) => (
-            <button key={m.id} type="button" disabled={busyMapId === m.id}
+            <button key={m.id} type="button" disabled={!!busyMapId}
               className="flex w-full items-center justify-between gap-2 rounded-lg bg-s2 px-3 py-2.5 text-left text-sm transition hover:bg-s3 disabled:cursor-not-allowed disabled:opacity-60"
               onClick={() => void apply(m)}>
               <span className="font-semibold">{m.icon} {m.name}</span>
@@ -203,6 +208,11 @@ export default function ShopIdsPage() {
   const canEdit = can('shopids', 'edit');
   const canDel = can('shopids', 'delete');
 
+  async function copy(text: string, label: string) {
+    try { await navigator.clipboard.writeText(text); toast(`คัดลอก${label}แล้ว ✅`); }
+    catch { toast('คัดลอกไม่ได้ กรุณาเลือกข้อความแล้วคัดลอกเอง', 'error'); }
+  }
+
   async function removeMany(ids: string[]) {
     if (!ids.length || !await confirmDialog({ title: 'ลบไอดีร้าน', message: `ลบ ${ids.length} รายการ?\nสินค้าที่ผูกกับไอดีเหล่านี้จะกลายเป็นไม่ระบุไอดี`, confirmLabel: '🗑️ ลบ', danger: true })) return;
     try { await deleteShopIds(ids); setPicked(new Set()); await refresh('shopIds'); toast('ลบสำเร็จ'); } catch (e) { toast(errMsg(e), 'error'); }
@@ -229,9 +239,9 @@ export default function ShopIdsPage() {
       {sortMode ? (
         <>
           <div className="mb-3 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-accent">
-            ↕️ ลากรายการ (หรือกดค้างบนมือถือ) เพื่อจัดลำดับ · ปุ่ม ⤒ ⤓ ย้ายไปบนสุด/ล่างสุด · บันทึกอัตโนมัติ · ลำดับเป็นแบบเดียวทั้งระบบ{selMap !== 'all' ? ' (เลือกแมพอยู่ จึงจัดเฉพาะลำดับของไอดีในแมพนี้ ไอดีอื่นอยู่ที่เดิม)' : ''} · {sortList.length} รายการ
+            ↕️ ลากที่ ⠿ เพื่อจัดลำดับ (มือถือกดค้างที่ ⠿ แล้วลาก) · ปุ่ม ⤒ ⤓ ย้ายไปบนสุด/ล่างสุด · บันทึกอัตโนมัติ · ลำดับเป็นแบบเดียวทั้งระบบ{selMap !== 'all' ? ' (เลือกแมพอยู่ จึงจัดเฉพาะลำดับของไอดีในแมพนี้ ไอดีอื่นอยู่ที่เดิม)' : ''} · {sortList.length} รายการ
           </div>
-          {shops.isLoading ? <Spinner /> : !sortList.length ? <Empty icon="🔑" text="ยังไม่มี Shop ID" /> : <ShopIdSortList shops={sortList} allIds={allIds} />}
+          {shops.isLoading ? <Spinner /> : shops.error ? <ErrorBox error={shops.error} /> : !sortList.length ? <Empty icon="🔑" text="ยังไม่มี Shop ID" /> : <ShopIdSortList shops={sortList} allIds={allIds} />}
         </>
       ) : (
         <>
@@ -243,7 +253,7 @@ export default function ShopIdsPage() {
           <button className="btn btn-g" onClick={() => setPicked(new Set())}>✕ ยกเลิก</button>
         </div>
       )}
-      {shops.isLoading ? <Spinner /> : shops.error ? <ErrorBox error={shops.error} /> : !list.length ? <Empty icon="🔑" text="ยังไม่มี Shop ID" /> : (
+      {shops.isLoading ? <Spinner /> : shops.error ? <ErrorBox error={shops.error} /> : !list.length ? <Empty icon="🔑" text={all.length ? 'ไม่พบ Shop ID ที่ตรงกับตัวกรอง' : 'ยังไม่มี Shop ID'} /> : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-left text-sm">
             <thead>
@@ -256,20 +266,26 @@ export default function ShopIdsPage() {
               {list.map((s) => (
                 <tr key={s.id} className="border-b border-line/60 hover:bg-s2/60">
                   <td className="py-2 pl-2">{canDel && <input type="checkbox" checked={picked.has(s.id)} onChange={() => setPicked((p) => toggle(p, s.id))} />}</td>
-                  <td><Chip tone="id" className="text-sm">{s.shopId}</Chip></td>
-                  <td>
-                    <span className={revealed.has(s.id) ? 'text-ink' : 'text-faint'}>{revealed.has(s.id) ? s.password || '(ไม่มี)' : '••••••'}</span>
-                    <button className="btn btn-g !ml-1.5 !px-2 !py-0.5 text-xs" onClick={() => setRevealed((r) => toggle(r, s.id))}>👁</button>
+                  <td className="whitespace-nowrap">
+                    <Chip tone="id" className="text-sm">{s.shopId}</Chip>
+                    <button type="button" className="icon-btn !h-7 !w-7" title="คัดลอก Shop ID" aria-label={`คัดลอก Shop ID ${s.shopId}`} onClick={() => void copy(s.shopId, ' Shop ID ')}>📋</button>
+                  </td>
+                  <td className="whitespace-nowrap">
+                    {s.password ? <>
+                      <span className={revealed.has(s.id) ? 'text-ink' : 'text-faint'}>{revealed.has(s.id) ? s.password : '••••••'}</span>
+                      <button type="button" className="icon-btn !ml-1 !h-7 !w-7" title={revealed.has(s.id) ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'} aria-label={`${revealed.has(s.id) ? 'ซ่อน' : 'แสดง'}รหัสผ่านของ ${s.shopId}`} aria-pressed={revealed.has(s.id)} onClick={() => setRevealed((r) => toggle(r, s.id))}>{revealed.has(s.id) ? '🙈' : '👁'}</button>
+                      <button type="button" className="icon-btn !h-7 !w-7" title="คัดลอกรหัสผ่าน" aria-label={`คัดลอกรหัสผ่านของ ${s.shopId}`} onClick={() => void copy(s.password!, 'รหัสผ่าน')}>📋</button>
+                    </> : <span className="text-faint">(ไม่มี)</span>}
                   </td>
                   <td>{mapOf(s.mapId) ? <Chip tone="map" className="text-sm">{mapOf(s.mapId)!.icon} {mapOf(s.mapId)!.name}</Chip> : '—'}</td>
                   <td className="text-mute">{s.note || '—'}</td>
                   {(canEdit || canDel || canAddProducts) && (
                     <td className="whitespace-nowrap text-right">
                       {canAddProducts && catalogCounts.size > 0 && (
-                        <button className="btn btn-g !px-2 !py-1 text-xs" title="ดึงจากแคตตาล็อก" onClick={() => setApplyFor(s)}>📋</button>
+                        <button className="btn btn-g !px-2 !py-1 text-xs" title="ดึงจากแคตตาล็อก" aria-label={`ดึงจากแคตตาล็อกให้ ${s.shopId}`} onClick={() => setApplyFor(s)}>📥</button>
                       )}
-                      {canEdit && <button className="btn btn-g !ml-1 !px-2 !py-1 text-xs" onClick={() => setEditing(s)}>✏️</button>}
-                      {canDel && <button className="btn !ml-1 !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" onClick={() => removeMany([s.id])}>🗑️</button>}
+                      {canEdit && <button className="btn btn-g !ml-1 !px-2 !py-1 text-xs" title="แก้ไข" aria-label={`แก้ไข ${s.shopId}`} onClick={() => setEditing(s)}>✏️</button>}
+                      {canDel && <button className="btn !ml-1 !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" title="ลบ" aria-label={`ลบ ${s.shopId}`} onClick={() => void removeMany([s.id])}>🗑️</button>}
                     </td>
                   )}
                 </tr>

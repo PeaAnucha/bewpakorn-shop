@@ -1,29 +1,24 @@
 import { useState } from 'react';
 import { useAuth } from '../auth/AuthProvider';
-import { deleteEmployee, errMsg, removeAccount, saveEmployee, useAccountPresence, useAppUsers, useEmployees, useRefreshData, useRoles, type AccountPresence, type AppUser, type Employee } from '../lib/data';
+import { deleteEmployee, errMsg, removeAccount, saveEmployee, useAccountPresence, useAppUsers, useEmployees, useRefreshData, useRoles, type AppUser, type Employee } from '../lib/data';
+import { onlineUserIds } from '../lib/presence';
 import AccountModal, { RoleBadge } from './AccountModal';
-import { Chip, Empty, ErrorBox, Field, Modal, Spinner, useConfirm, useToast } from './ui';
+import { Avatar, Chip, Empty, ErrorBox, Field, Modal, Spinner, useConfirm, useToast } from './ui';
 
-function UserAvatar({ src, name }: { src: string | null; name: string }) {
-  return <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-accent/15 text-sm font-bold text-accent">
-    <span>{name.trim().slice(0, 1).toUpperCase() || '?'}</span>
-    {src && <img src={src} alt="" className="absolute inset-0 h-full w-full object-cover" onError={(e) => e.currentTarget.remove()} />}
-  </div>;
-}
-
-function OnlineStatus({ accountId, rows, loading, error }: { accountId: string | null; rows: AccountPresence[]; loading: boolean; error: boolean }) {
+function OnlineStatus({ accountId, onlineIds, loading, error }: { accountId: string | null; onlineIds: Set<string>; loading: boolean; error: boolean }) {
   if (!accountId) return <span className="text-faint">—</span>;
   if (error) return <span className="text-xs font-semibold text-warn" title="ต้องรัน migration 013_account_presence.sql ใน Supabase">ยังไม่พร้อม</span>;
-  if (loading && !rows.length) return <span className="text-xs text-mute">กำลังตรวจ…</span>;
-  const lastSeen = rows.find((row) => row.userId === accountId)?.lastSeenAt;
-  const age = lastSeen ? Date.now() - Date.parse(lastSeen) : Number.POSITIVE_INFINITY;
-  const online = age >= 0 && age <= 90_000;
+  if (loading) return <span className="text-xs text-mute">กำลังตรวจ…</span>;
+  const online = onlineIds.has(accountId);
   return <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold ${online ? 'text-green-300' : 'text-mute'}`}>
     <span className={`h-2 w-2 rounded-full ${online ? 'bg-green-400 shadow-[0_0_8px_rgba(74,222,128,0.7)]' : 'bg-gray-500'}`} />
     {online ? 'ออนไลน์' : 'ออฟไลน์'}
   </span>;
 }
+
 function EmployeeForm({ emp, onClose }: { emp: Employee | null; onClose: () => void }) {
+  const { profile } = useAuth();
+  const isAdmin = !!profile?.isAdmin;
   const toast = useToast();
   const refresh = useRefreshData();
   const [name, setName] = useState(emp?.name ?? '');
@@ -37,7 +32,8 @@ function EmployeeForm({ emp, onClose }: { emp: Employee | null; onClose: () => v
     if (!name.trim()) { toast('กรุณากรอกชื่อ', 'error'); return; }
     setBusy(true);
     try {
-      await saveEmployee(emp?.id ?? null, { name, position, email, pronoun, rank });
+      // ฐานข้อมูลให้แก้ยศ/สรรพนามได้เฉพาะ admin ถ้าส่งไปด้วย พนักงานจะถูกเพิ่มแล้วแต่ขึ้น error พอกดซ้ำก็ได้พนักงานซ้ำ
+      await saveEmployee(emp?.id ?? null, { name, position, email, rank: isAdmin ? { pronoun, rank } : null });
       await refresh('people');
       toast(emp ? 'บันทึกสำเร็จ ✅' : 'เพิ่มพนักงานสำเร็จ ✅');
       onClose();
@@ -51,9 +47,10 @@ function EmployeeForm({ emp, onClose }: { emp: Employee | null; onClose: () => v
       <Field label="ตำแหน่ง"><input className="inp" value={position} onChange={(e) => setPosition(e.target.value)} /></Field>
       <Field label="อีเมล"><input className="inp" type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
       <div className="grid gap-x-3 sm:grid-cols-2">
-        <Field label="สรรพนาม"><input className="inp" value={pronoun} onChange={(e) => setPronoun(e.target.value)} placeholder="เช่น ผม / ดิฉัน" /></Field>
-        <Field label="ยศ"><input className="inp" value={rank} onChange={(e) => setRank(e.target.value)} placeholder="เช่น หัวหน้า" /></Field>
+        <Field label="สรรพนาม"><input className="inp" value={pronoun} disabled={!isAdmin} onChange={(e) => setPronoun(e.target.value)} placeholder="เช่น ผม / ดิฉัน" /></Field>
+        <Field label="ยศ"><input className="inp" value={rank} disabled={!isAdmin} onChange={(e) => setRank(e.target.value)} placeholder="เช่น หัวหน้า" /></Field>
       </div>
+      {!isAdmin && <p className="text-xs text-mute">ยศและสรรพนามแก้ไขได้เฉพาะผู้ดูแลระบบ</p>}
     </Modal>
   );
 }
@@ -75,7 +72,8 @@ export default function EmployeesTab() {
   const roleList = roles.data ?? [];
   const userList = users.data ?? [];
   const presenceRows = presence.data ?? [];
-  const onlineCount = userList.filter((user) => presenceRows.some((row) => row.userId === user.id && Date.now() - Date.parse(row.lastSeenAt) >= 0 && Date.now() - Date.parse(row.lastSeenAt) <= 90_000)).length;
+  const onlineIds = onlineUserIds(presenceRows);
+  const onlineCount = userList.filter((user) => onlineIds.has(user.id)).length;
   const userOf = (e: Employee) => userList.find((u) => u.employeeId === e.id);
   const unlinked = userList.filter((u) => !u.employeeId || !list.some((e) => e.id === u.employeeId));
   const canEdit = can('employees', 'edit');
@@ -83,6 +81,7 @@ export default function EmployeesTab() {
 
   async function delEmp(e: Employee) {
     const u = userOf(e);
+    if (u && u.id === profile?.id) { toast('ลบพนักงานที่ผูกกับบัญชีของคุณเองไม่ได้ (บัญชีจะถูกลบและเข้าระบบไม่ได้อีก)', 'error'); return; }
     if (!await confirmDialog({ title: 'ลบพนักงาน', message: `ลบพนักงาน "${e.name}"?${u ? `\nบัญชี "${u.username}" ที่ผูกอยู่จะถูกลบด้วย (ล็อกอินไม่ได้อีก)` : ''}`, confirmLabel: '🗑️ ลบ', danger: true })) return;
     try { await deleteEmployee(e.id, isAdmin && u ? u.id : null); await refresh('people'); toast('ลบสำเร็จ'); } catch (err) { toast(errMsg(err), 'error'); }
   }
@@ -118,7 +117,7 @@ export default function EmployeesTab() {
                   return (
                     <tr key={e.id} className="border-b border-line/60 align-top hover:bg-s2/60">
                       <td className="py-2.5 pl-2 text-faint">{i + 1}</td>
-                      <td><div className="flex items-center gap-2.5"><UserAvatar src={u?.avatarUrl ?? null} name={u?.displayName || e.name} /><div><strong>{e.name}</strong>{e.email && <div className="text-xs text-mute">{e.email}</div>}</div></div></td>
+                      <td><div className="flex items-center gap-2.5"><Avatar src={u?.avatarUrl ?? null} name={u?.displayName || e.name} /><div><strong>{e.name}</strong>{e.email && <div className="text-xs text-mute">{e.email}</div>}</div></div></td>
                       <td>
                         {e.pronoun && <span className="mr-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-bold text-accent">{e.pronoun}</span>}
                         {e.rank && <span className="rounded-md bg-s3 px-2 py-0.5 text-xs text-mute">{e.rank}</span>}
@@ -128,16 +127,16 @@ export default function EmployeesTab() {
                       {isAdmin && <>
                         <td>{u ? u.roles.map((r) => <RoleBadge key={r} role={r} roles={roleList} />) : <span className="text-faint">—</span>}</td>
                         <td>{u ? <code className="rounded bg-s3 px-1.5 py-0.5">{u.username}</code> : <span className="text-faint">—</span>}</td>
-                        <td><OnlineStatus accountId={u?.id ?? null} rows={presenceRows} loading={presence.isLoading} error={!!presence.error} /></td>
+                        <td><OnlineStatus accountId={u?.id ?? null} onlineIds={onlineIds} loading={presence.isLoading} error={!!presence.error} /></td>
                       </>}
                       {(canEdit || canDel || isAdmin) && (
                         <td className="whitespace-nowrap text-right">
                           {canEdit && <button className="btn btn-g !px-2 !py-1 text-xs" title="แก้ไข" onClick={() => setForm(e)}>✏️</button>}
                           {isAdmin && (u
                             ? <><button className="btn btn-g !ml-1 !px-2 !py-1 text-xs" title="แก้ไขบัญชี / สิทธิ์" onClick={() => setAcct({ employee: e, user: u })}>🔐</button>
-                                <button className="btn !ml-1 !px-2 !py-1 text-xs bg-warn/15 text-warn hover:bg-warn/25" title="ถอดบัญชี" onClick={() => delAcct(u)}>🔓</button></>
+                                {u.id !== profile?.id && <button className="btn !ml-1 !px-2 !py-1 text-xs bg-warn/15 text-warn hover:bg-warn/25" title="ถอดบัญชี" onClick={() => void delAcct(u)}>🔓</button>}</>
                             : <button className="btn btn-g !ml-1 !px-2 !py-1 text-xs" title="สร้างบัญชี" onClick={() => setAcct({ employee: e, user: null })}>🔐 สร้าง</button>)}
-                          {canDel && <button className="btn !ml-1 !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" title="ลบพนักงาน" onClick={() => delEmp(e)}>🗑️</button>}
+                          {canDel && <button className="btn !ml-1 !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" title="ลบพนักงาน" onClick={() => void delEmp(e)}>🗑️</button>}
                         </td>
                       )}
                     </tr>
@@ -156,13 +155,13 @@ export default function EmployeesTab() {
           <div className="space-y-2">
             {unlinked.map((u) => (
               <div key={u.id} className="flex flex-wrap items-center gap-3 rounded-lg bg-s2 transition duration-200 hover:bg-s3 p-3">
-                <UserAvatar src={u.avatarUrl} name={u.displayName || u.username} />
+                <Avatar src={u.avatarUrl} name={u.displayName || u.username} />
                 <code className="rounded bg-s3 px-1.5 py-0.5 text-sm">{u.username}</code>
-                <OnlineStatus accountId={u.id} rows={presenceRows} loading={presence.isLoading} error={!!presence.error} />
+                <OnlineStatus accountId={u.id} onlineIds={onlineIds} loading={presence.isLoading} error={!!presence.error} />
                 <span className="text-sm text-mute">{u.displayName}</span>
                 <div className="flex-1">{u.roles.map((r) => <RoleBadge key={r} role={r} roles={roleList} />)}</div>
                 <button className="btn btn-g !px-2 !py-1 text-xs" onClick={() => setAcct({ employee: null, user: u })}>🔐 แก้ไข</button>
-                {u.username !== profile?.username && <button className="btn !px-2 !py-1 text-xs bg-warn/15 text-warn hover:bg-warn/25" onClick={() => delAcct(u)}>🔓 ถอดบัญชี</button>}
+                {u.username !== profile?.username && <button className="btn !px-2 !py-1 text-xs bg-warn/15 text-warn hover:bg-warn/25" onClick={() => void delAcct(u)}>🔓 ถอดบัญชี</button>}
               </div>
             ))}
           </div>
@@ -181,4 +180,3 @@ export default function EmployeesTab() {
     </div>
   );
 }
-

@@ -1,19 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { errMsg, saveAccount, useRefreshData, type AppUser, type Employee, type RoleRow } from '../lib/data';
 import { userSetCommand } from '../lib/cmd';
-import { Field, Modal, useToast } from './ui';
-
-function AvatarPreview({ url, name }: { url: string; name: string }) {
-  const [broken, setBroken] = useState(false);
-  useEffect(() => setBroken(false), [url]);
-  return <div className="flex items-center gap-3">
-    <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-accent/15 text-xl font-bold text-accent">
-      {url && !broken ? <img src={url} alt="ตัวอย่างรูปโปรไฟล์" className="h-full w-full object-cover" onError={() => setBroken(true)} /> : (name.trim().slice(0, 1).toUpperCase() || '?')}
-    </div>
-    <span className="text-xs text-mute">ตัวอย่างรูปที่จะแสดงในแถบด้านซ้าย</span>
-  </div>;
-}
+import { Avatar, Field, Modal, useToast } from './ui';
 
 function isValidAvatarUrl(value: string) {
   if (!value.trim()) return true;
@@ -61,12 +50,14 @@ export default function AccountModal({ employee, user, roles, employees, onClose
   const [busy, setBusy] = useState(false);
   const [showCmd, setShowCmd] = useState(false);
 
-  const toggle = (name: string) => setSel((l) => (l.includes(name) ? l.filter((x) => x !== name) : [...l, name]));
-  const isSelf = !!user && user.username === profile?.username;
+  const toggle = (name: string) => { setShowCmd(false); setSel((l) => (l.includes(name) ? l.filter((x) => x !== name) : [...l, name])); };
+  const isSelf = !!user && user.id === profile?.id;
+  // ฐานข้อมูลไม่ได้กันไว้ ถ้าถอด admin ของตัวเองแล้วจะไม่มีใครแก้สิทธิ์คืนให้ได้จากหน้าเว็บ
+  const isLocked = (name: string) => isSelf && name === 'admin' && sel.includes('admin');
 
   const cmd = useMemo(() => {
     if (editing && !pin) return null;
-    return userSetCommand({ username, pin: pin || undefined, roles: editing ? undefined : sel, employeeId: editing ? undefined : empId || null, displayName: editing ? undefined : displayName, avatarUrl });
+    return userSetCommand({ username, pin: pin || undefined, roles: editing ? undefined : sel, employeeId: editing ? undefined : empId || null, displayName: editing ? undefined : displayName, avatarUrl: editing ? undefined : avatarUrl }); // แก้ไข: รูปบันทึกจากหน้าเว็บไปแล้ว ไม่ต้องใส่ในคำสั่งตั้ง PIN
   }, [editing, username, pin, sel, empId, displayName, avatarUrl]);
 
   async function save() {
@@ -83,12 +74,12 @@ export default function AccountModal({ employee, user, roles, employees, onClose
   }
 
   const chips = (
-    <Field label="Roles">
+    <Field label="Roles" group>
       <div className="flex flex-wrap gap-2">
         {roles.map((r) => {
           const on = sel.includes(r.name);
           return (
-            <button key={r.id} type="button" onClick={() => toggle(r.name)}
+            <button key={r.id} type="button" aria-pressed={on} disabled={isLocked(r.name)} onClick={() => toggle(r.name)}
               className={`rounded-lg border px-3 py-1.5 text-sm font-bold transition ${on ? '' : 'border-line bg-s2 text-mute opacity-70 hover:opacity-100'}`}
               style={on ? { ...roleStyle(r.color), borderColor: r.color || '#7c6fff' } : undefined}>
               {on ? '✓ ' : ''}{r.label}
@@ -120,7 +111,10 @@ export default function AccountModal({ employee, user, roles, employees, onClose
           <Field label="URL รูปโปรไฟล์" hint="วางลิงก์รูปภาพ http/https รูปจะแยกตามบัญชีผู้ใช้">
             <input className="inp" type="url" value={avatarUrl} onChange={(e) => { setAvatarUrlValue(e.target.value); setShowCmd(false); }} placeholder="https://…" />
           </Field>
-          <AvatarPreview url={avatarUrl} name={displayName || username} />
+          <div className="mb-3.5 flex items-center gap-3">
+            <Avatar src={avatarUrl.trim()} name={displayName || username} className="h-16 w-16 text-xl" />
+            <span className="text-xs text-mute">ตัวอย่างรูปที่จะแสดงในแถบด้านซ้าย</span>
+          </div>
         </div>
       </div>
       {chips}

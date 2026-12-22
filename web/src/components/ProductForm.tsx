@@ -1,33 +1,37 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { calcBundle, ghostNameOf, isGhostItem } from '../lib/bundle';
-import { errMsg, saveProduct, useRefreshData } from '../lib/data';
+import { errMsg, fetchGhosts, fetchProductStock, saveProduct, useRefreshData } from '../lib/data';
 import { fmtNum } from '../lib/format';
+import { buildPickItems, duplicateKey, type PickableItem } from '../lib/products';
 import { GHOST_PREFIX, type BundleItem, type CatalogItem, type Ghost, type MapRow, type Product, type ShopIdRow } from '../lib/types';
-import { Field, Modal, Thumb, useToast } from './ui';
+import { Field, Modal, Thumb, useConfirm, useToast } from './ui';
 
-interface Row { key: number; kind: 'product' | 'ghost'; productId: string; ghostName: string; ghostStock: number; ratio: number }
-interface PickItem { key: string; name: string; mapId: string | null; description: string | null; thumbnail: string | null; isBundle: boolean; bundleItems: BundleItem[] }
+/** ghostStock = null: ผู้ใช้ไม่ได้แก้ยอด Ghost ให้ใช้ยอดปัจจุบันในระบบ */
+interface Row { key: number; kind: 'product' | 'ghost'; productId: string; ghostName: string; ghostStock: number | null; ratio: number }
 const norm = (s: string) => s.trim().toLowerCase();
+const stockOfGhost = (list: Ghost[], name: string) => list.find((g) => norm(g.name) === norm(name))?.stock ?? 0;
+const isFilled = (it: BundleItem) => (isGhostItem(it) ? ghostNameOf(it) !== '' : it.productId !== '');
 let keySeq = 1000;
 
-export default function ProductForm({ product, defaultMapId, maps, shops, products, ghosts, catalog, onClose }: {
-  product: Product | null; defaultMapId: string; maps: MapRow[]; shops: ShopIdRow[]; products: Product[]; ghosts: Ghost[]; catalog: CatalogItem[]; onClose: () => void;
+export default function ProductForm({ product, defaultMapId, defaultShopIdRef, maps, shops, products, ghosts, catalog, onClose }: {
+  product: Product | null; defaultMapId: string; defaultShopIdRef: string; maps: MapRow[]; shops: ShopIdRow[]; products: Product[]; ghosts: Ghost[]; catalog: CatalogItem[]; onClose: () => void;
 }) {
   const toast = useToast();
   const refresh = useRefreshData();
-  const ghostStockOf = (name: string, fallback = 0) => ghosts.find((g) => norm(g.name) === norm(name))?.stock ?? fallback;
+  const confirmDialog = useConfirm();
 
   const toRows = (items: BundleItem[]): Row[] =>
     items.map((bi) =>
       isGhostItem(bi)
-        ? { key: ++keySeq, kind: 'ghost', productId: '', ghostName: ghostNameOf(bi), ghostStock: ghostStockOf(ghostNameOf(bi), bi.ghostStock ?? 0), ratio: bi.ratio || 1 }
-        : { key: ++keySeq, kind: 'product', productId: bi.productId, ghostName: '', ghostStock: 0, ratio: bi.ratio || 1 },
+        ? { key: ++keySeq, kind: 'ghost', productId: '', ghostName: ghostNameOf(bi), ghostStock: null, ratio: bi.ratio || 1 }
+        : { key: ++keySeq, kind: 'product', productId: bi.productId, ghostName: '', ghostStock: null, ratio: bi.ratio || 1 },
     );
 
   const [name, setName] = useState(product?.name ?? '');
   const [mapId, setMapId] = useState(product?.mapId ?? (defaultMapId !== 'all' ? defaultMapId : ''));
-  const [shopIdRef, setShopIdRef] = useState(product?.shopIdRef ?? '');
-  const [stock, setStock] = useState(String(product?.stock ?? 0));
+  const [shopIdRef, setShopIdRef] = useState(product?.shopIdRef ?? defaultShopIdRef);
+  const [stock, setStock] = useState<string | null>(null); // null = ยังไม่ได้แก้ยอด
+  const stockText = stock ?? String(product?.stock ?? 0);
   const [description, setDescription] = useState(product?.description ?? '');
   const [status, setStatus] = useState(product?.status ?? 'active');
   const [thumb, setThumb] = useState(product?.thumbnail ?? '');
@@ -44,11 +48,12 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
   );
   const mapName = (id: string | null) => maps.find((m) => m.id === id)?.name ?? '';
 
-  const items: BundleItem[] = rows.map((r) =>
+  const toItems = (liveGhosts: Ghost[]): BundleItem[] => rows.map((r) =>
     r.kind === 'ghost'
-      ? { productId: GHOST_PREFIX + r.ghostName.trim(), ratio: r.ratio, ghostName: r.ghostName.trim(), ghostStock: r.ghostStock }
+      ? { productId: GHOST_PREFIX + r.ghostName.trim(), ratio: r.ratio, ghostName: r.ghostName.trim(), ghostStock: r.ghostStock ?? stockOfGhost(liveGhosts, r.ghostName) }
       : { productId: r.productId, ratio: r.ratio },
   );
+  const items = toItems(ghosts);
   const calc = useMemo(() => calcBundle(items, products, ghosts), [items, products, ghosts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nameSuggestions = useMemo(
@@ -57,33 +62,13 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
   );
 
   /** รายการให้เลือกด้วยรูป+ชื่อแทนการพิมพ์: รวมแคตตาล็อกกับสินค้าที่มีอยู่แล้ว ไม่ซ้ำชื่อ (อิงแมพที่เลือกไว้ ถ้ายังไม่เลือกจะโชว์ทุกแมพ) */
-  const pickItems = useMemo((): PickItem[] => {
-    if (product) return [];
-    const byKey = new Map<string, PickItem>();
-    for (const p of products) {
-      if (mapId && p.mapId !== mapId) continue;
-      const key = norm(p.name);
-      if (!byKey.has(key)) byKey.set(key, { key, name: p.name, mapId: p.mapId, description: p.description, thumbnail: p.thumbnail, isBundle: p.isBundle, bundleItems: p.bundleItems });
-    }
-    for (const c of catalog) {
-      if (mapId && c.mapId !== mapId) continue;
-      const key = norm(c.name);
-      const existing = byKey.get(key);
-      if (existing) {
-        if (!existing.thumbnail && c.thumbnail) existing.thumbnail = c.thumbnail;
-        if (!existing.description && c.description) existing.description = c.description;
-      } else {
-        byKey.set(key, { key, name: c.name, mapId: c.mapId, description: c.description, thumbnail: c.thumbnail, isBundle: false, bundleItems: [] });
-      }
-    }
-    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, 'th'));
-  }, [products, catalog, mapId, product]);
+  const pickItems = useMemo(() => (product ? [] : buildPickItems(products, catalog, mapId)), [products, catalog, mapId, product]);
   const filteredPickItems = useMemo(() => {
     const q = norm(pickQuery);
     return q ? pickItems.filter((it) => norm(it.name).includes(q)) : pickItems;
   }, [pickItems, pickQuery]);
 
-  function pick(item: PickItem) {
+  function pick(item: PickableItem) {
     setSelectedKey(item.key);
     setName(item.name);
     if (item.mapId && !mapId) setMapId(item.mapId);
@@ -98,31 +83,41 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
   }
 
   // เพิ่มสินค้าใหม่: ถ้าพิมพ์ชื่อตรงกับสินค้าที่มีอยู่ (ในแมพเดียวกัน) จะเติมรายละเอียด/รูป/ชุดให้
+  // ถ้าพิมพ์ต่อจนไม่ตรงแล้ว (เช่น "ดาบ" → "ดาบไฟ") ให้ถอนค่าที่เติมไว้ออก ไม่งั้นสินค้าใหม่จะติดรูปของตัวเก่า
+  const auto = useRef<{ description: string; thumb: string; rows: Row[] | null }>({ description: '', thumb: '', rows: null });
   function onNameChange(v: string) {
     setName(v);
     if (selectedKey && norm(v) !== selectedKey) setSelectedKey(null);
     if (product) return;
     const hit = products.find((p) => norm(p.name) === norm(v) && (!mapId || p.mapId === mapId));
-    if (!hit) return;
-    if (!description) setDescription(hit.description ?? '');
-    if (!thumb) setThumb(hit.thumbnail ?? '');
-    if (hit.isBundle && !rows.length) { setIsBundle(true); setRows(toRows(hit.bundleItems)); }
+    const prev = auto.current;
+    const next = { description: hit?.description ?? '', thumb: hit?.thumbnail ?? '', rows: hit?.isBundle ? toRows(hit.bundleItems) : null };
+    if (description === prev.description) setDescription(next.description);
+    if (thumb === prev.thumb) setThumb(next.thumb);
+    if (rows === prev.rows || !rows.length) { setIsBundle(!!next.rows || (isBundle && rows !== prev.rows)); setRows(next.rows ?? []); }
+    auto.current = next;
   }
 
   const patchRow = (key: number, p: Partial<Row>) => setRows((l) => l.map((r) => (r.key === key ? { ...r, ...p } : r)));
-  const addRow = (kind: Row['kind']) => setRows((l) => [...l, { key: ++keySeq, kind, productId: '', ghostName: '', ghostStock: 0, ratio: 1 }]);
+  const addRow = (kind: Row['kind']) => setRows((l) => [...l, { key: ++keySeq, kind, productId: '', ghostName: '', ghostStock: null, ratio: 1 }]);
 
   async function submit() {
     if (!name.trim()) { toast('กรุณากรอกชื่อสินค้า', 'error'); return; }
-    const valid = items.filter((it) => (isGhostItem(it) ? ghostNameOf(it) !== '' : it.productId !== ''));
-    if (isBundle && !valid.length) { toast('เซ็ตสินค้าต้องมีส่วนประกอบอย่างน้อย 1 รายการ', 'error'); return; }
+    if (isBundle && !items.some(isFilled)) { toast('เซ็ตสินค้าต้องมีส่วนประกอบอย่างน้อย 1 รายการ', 'error'); return; }
     const sort = sortOrder.trim() === '' ? null : parseInt(sortOrder, 10);
     if (sort !== null && Number.isNaN(sort)) { toast('ลำดับต้องเป็นตัวเลข', 'error'); return; }
+    const key = duplicateKey({ name, mapId, shopIdRef });
+    if (!product && products.some((p) => duplicateKey(p) === key)
+      && !await confirmDialog({ title: 'มีสินค้านี้แล้ว', message: `"${name.trim()}" มีอยู่แล้วในไอดีและแมพที่เลือก\nต้องการเพิ่มซ้ำอีกรายการหรือไม่?`, confirmLabel: 'เพิ่มซ้ำ' })) return;
     setBusy(true);
     try {
+      // ช่องยอดที่ผู้ใช้ไม่ได้แตะ ให้ใช้ยอดล่าสุดจากฐานข้อมูล ไม่ใช่ยอดตอนเปิดฟอร์ม (อาจมีคนนับไปแล้วระหว่างนั้น)
+      const keepsGhostStock = isBundle && rows.some((r) => r.kind === 'ghost' && r.ghostStock === null);
+      const liveGhosts = keepsGhostStock ? await fetchGhosts() : ghosts;
+      const liveStock = product && !isBundle && stock === null ? await fetchProductStock(product.id) : Math.max(0, parseInt(stockText, 10) || 0);
       await saveProduct(product?.id ?? null, {
-        name: name.trim(), mapId, shopIdRef, stock: Math.max(0, parseInt(stock, 10) || 0), description: description.trim(), status,
-        thumbnail: thumb.trim(), isBundle, bundleItems: isBundle ? valid : [], sortOrder: sort,
+        name: name.trim(), mapId, shopIdRef, stock: liveStock, description: description.trim(), status,
+        thumbnail: thumb.trim(), isBundle, bundleItems: isBundle ? toItems(liveGhosts).filter(isFilled) : [], sortOrder: sort,
       });
       await refresh('products');
       toast('บันทึกสำเร็จ ✅');
@@ -131,7 +126,7 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
   }
 
   return (
-    <Modal wide title={product ? 'แก้ไขสินค้า' : 'เพิ่มสินค้า'} onClose={onClose}
+    <Modal wide guard={!!selectedKey} title={product ? 'แก้ไขสินค้า' : 'เพิ่มสินค้า'} onClose={onClose}
       footer={<><button className="btn btn-g" onClick={onClose}>ยกเลิก</button><button className="btn btn-p" disabled={busy} onClick={submit}>{busy ? 'กำลังบันทึก…' : 'บันทึก'}</button></>}>
       {pickItems.length > 0 && (
         <div className="mb-3.5">
@@ -170,7 +165,7 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
           </select>
         </Field>
         <Field label={isBundle ? 'สต็อก (คำนวณอัตโนมัติ)' : 'สต็อก'}>
-          <input className="inp" type="number" min={0} value={isBundle ? calc.computed : stock} readOnly={isBundle} onChange={(e) => setStock(e.target.value)} />
+          <input className="inp" type="number" min={0} value={isBundle ? calc.computed : stockText} readOnly={isBundle} onChange={(e) => setStock(e.target.value)} />
         </Field>
         <Field label="สถานะ">
           <select className="inp" value={status} onChange={(e) => setStatus(e.target.value)}>
@@ -210,13 +205,10 @@ export default function ProductForm({ product, defaultMapId, maps, shops, produc
                   <>
                     <div className="mb-1 text-[0.65rem] font-bold uppercase tracking-wider text-orange">👻 Non-sale Component</div>
                     <input className="inp !border-dashed !py-1.5" list="ghost-names" placeholder="ชื่อส่วนประกอบ เช่น กล่อง, ซอง…" value={r.ghostName}
-                      onChange={(e) => {
-                        const g = ghosts.find((x) => norm(x.name) === norm(e.target.value));
-                        patchRow(r.key, g ? { ghostName: e.target.value, ghostStock: g.stock } : { ghostName: e.target.value });
-                      }} />
+                      onChange={(e) => patchRow(r.key, { ghostName: e.target.value, ghostStock: null })} />
                     <div className="mt-1.5 flex items-center gap-2 text-xs text-orange">
                       📦 สต็อกปัจจุบัน:
-                      <input className="inp !w-24 !border-dashed !py-1 text-center" type="number" min={0} value={r.ghostStock}
+                      <input className="inp !w-24 !border-dashed !py-1 text-center" type="number" min={0} value={r.ghostStock ?? stockOfGhost(ghosts, r.ghostName)}
                         onChange={(e) => patchRow(r.key, { ghostStock: Math.max(0, parseInt(e.target.value, 10) || 0) })} />
                     </div>
                   </>

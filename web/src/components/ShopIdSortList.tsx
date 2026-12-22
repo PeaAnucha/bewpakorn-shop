@@ -1,10 +1,10 @@
-import { DndContext, DragOverlay, closestCenter } from '@dnd-kit/core';
+import { DndContext, closestCenter } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import type { ReactNode } from 'react';
 import { errMsg, reorderShopIds, useRefreshData } from '../lib/data';
 import { mergeIntoGlobal } from '../lib/products';
 import type { ShopIdRow } from '../lib/types';
-import { EdgeButtons, SortableItem, screenReaderTexts, useReorder } from './reorder';
+import { DragLayer, EdgeButtons, SortableItem, screenReaderTexts, useReorder } from './reorder';
 import { useToast } from './ui';
 
 function Row({ s, index, handle, edge }: { s: ShopIdRow; index: number; handle?: ReactNode; edge?: ReactNode }) {
@@ -57,13 +57,13 @@ export default function ShopIdSortList({ shops, allIds }: { shops: ShopIdRow[]; 
           </SortableItem>
         ))}
       </SortableContext>
-      <DragOverlay>
+      <DragLayer>
         {active && (
           <div className="rotate-1 cursor-grabbing opacity-95 shadow-2xl shadow-black/60">
             <Row s={active} index={r.list.findIndex((s) => s.id === active.id)} />
           </div>
         )}
-      </DragOverlay>
+      </DragLayer>
       {r.saving && <div className="sticky bottom-3 mx-auto mt-2 w-fit rounded-full border border-warn/40 bg-s2 px-4 py-1.5 text-xs font-semibold text-warn shadow-xl">⏳ กำลังบันทึกลำดับ…</div>}
     </DndContext>
   );

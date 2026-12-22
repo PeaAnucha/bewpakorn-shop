@@ -15,7 +15,8 @@ const sb = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, { auth: { persistSess
 // ลำดับนี้ตรงกับการอ้างอิงระหว่างตาราง (ตารางที่ถูกอ้างถึงมาก่อน)
 const TABLES = [
   ['roles', 'id'], ['permissions', 'role,page'], ['employees', 'id'], ['ranks', 'id'], ['maps', 'id'],
-  ['shop_ids', 'id'], ['products', 'id'], ['ghost_items', 'id'], ['app_users', 'id'],
+  ['shop_ids', 'id'], ['shop_id_map_bans', 'shop_id_id,map_id'], ['product_catalog', 'id'],
+  ['products', 'id'], ['ghost_items', 'id'], ['app_users', 'id'],
 ];
 const args = process.argv.slice(2);
 const mode = path.basename(process.argv[1]).includes('restore') || args[0] === 'restore' ? 'restore' : 'backup';

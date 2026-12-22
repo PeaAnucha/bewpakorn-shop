@@ -21,7 +21,8 @@ export function downloadCsv(filename: string, headers: string[], rows: (string |
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000); // ลบทันทีทำให้บางเบราว์เซอร์ดาวน์โหลดไม่สำเร็จ
 }
 
-export const today = () => new Date().toISOString().slice(0, 10);
+/** วันที่ปัจจุบันตามเวลาไทย (toISOString เป็น UTC ก่อน 7 โมงเช้าจะได้วันที่ของเมื่อวาน) */
+export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(new Date());

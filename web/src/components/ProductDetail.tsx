@@ -10,7 +10,8 @@ export default function ProductDetail({ product, maps, shops, products, ghosts, 
   const map = maps.find((m) => m.id === product.mapId);
   const shop = shops.find((s) => s.id === product.shopIdRef);
   const low = product.stock <= 5;
-  const calc = product.isBundle ? calcBundle(product.bundleItems, products, ghosts) : null;
+  // ghostStock ที่ฝังมากับข้อมูลเซ็ตเป็นยอดเก่าตอนบันทึก ต้องตัดออกเพื่อให้คำนวณจากยอด Ghost จริง
+  const calc = product.isBundle ? calcBundle(product.bundleItems.map((bi) => ({ ...bi, ghostStock: undefined })), products, ghosts) : null;
 
   return (
     <Modal wide title={product.name} onClose={onClose}

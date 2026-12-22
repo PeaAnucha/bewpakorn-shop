@@ -4,17 +4,18 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthProvider';
 import { useMaps, useProducts, useStockHistory } from '../lib/data';
 import { fmtNum } from '../lib/format';
+import { LOW_STOCK } from '../lib/stockCount';
 import { supabase } from '../lib/supabase';
 import type { StockHistoryEntry } from '../lib/types';
 
 const TABLES = [
-  { table: 'products', label: 'สินค้า', icon: '📦' },
-  { table: 'shop_ids', label: 'ไอดีร้าน', icon: '🔑' },
-  { table: 'maps', label: 'แมพ', icon: '🗺️' },
-  { table: 'employees', label: 'พนักงาน', icon: '👥' },
+  { table: 'products', label: 'สินค้า', icon: '📦', path: '/products', page: 'products' },
+  { table: 'shop_ids', label: 'ไอดีร้าน', icon: '🔑', path: '/shopids', page: 'shopids' },
+  { table: 'maps', label: 'แมพ', icon: '🗺️', path: '/maps', page: 'maps' },
+  { table: 'employees', label: 'พนักงาน', icon: '👥', path: '/employees', page: 'employees' },
 ] as const;
 
-function Stat({ table, label, icon, index }: (typeof TABLES)[number] & { index: number }) {
+function Stat({ table, label, icon, path, index }: (typeof TABLES)[number] & { index: number }) {
   const { data, isLoading, error } = useQuery({
     queryKey: ['count', table],
     queryFn: async () => {
@@ -24,11 +25,11 @@ function Stat({ table, label, icon, index }: (typeof TABLES)[number] & { index: 
     },
   });
   return (
-    <div className="card dashboard-reveal" style={{ '--dashboard-delay': `${60 + index * 70}ms` } as CSSProperties}>
+    <Link to={path} className="card dashboard-reveal block" style={{ '--dashboard-delay': `${60 + index * 70}ms` } as CSSProperties}>
       <div className="text-2xl">{icon}</div>
-      <div className="mt-1 font-head text-3xl font-extrabold text-accent">{isLoading ? '…' : error ? '—' : data}</div>
+      <div className="mt-1 font-head text-3xl font-extrabold text-accent">{isLoading ? '…' : error ? '—' : fmtNum(data)}</div>
       <div className="text-sm text-mute">{label}</div>
-    </div>
+    </Link>
   );
 }
 
@@ -52,10 +53,13 @@ export default function Dashboard() {
   const maps = useMaps(canViewProducts && canViewMaps);
   const history = useStockHistory(canViewProducts);
 
-  const lowStock = useMemo(
-    () => (products.data ?? []).filter((p) => p.status === 'active' && p.stock <= 5).sort((a, b) => a.stock - b.stock || a.name.localeCompare(b.name)).slice(0, 8),
+  const lowStockAll = useMemo(
+    () => (products.data ?? []).filter((p) => p.status === 'active' && p.stock <= LOW_STOCK).sort((a, b) => a.stock - b.stock || a.name.localeCompare(b.name, 'th')),
     [products.data],
   );
+  const lowStock = lowStockAll.slice(0, 8);
+  // ผู้ใช้ที่ไม่มีสิทธิ์ดูตารางนั้นจะได้จำนวน 0 จากฐานข้อมูล ซึ่งทำให้เข้าใจผิด จึงไม่แสดง
+  const stats = TABLES.filter((t) => can(t.page, 'view'));
   const movements = useMemo(() => {
     const grouped = new Map<string, { itemType: StockHistoryEntry['itemType']; itemId: string; itemName: string; amount: number; changes: number; latest: string }>();
     for (const entry of history.data ?? []) {
@@ -75,7 +79,7 @@ export default function Dashboard() {
     <div className="dashboard-motion">
       <h1 className="mb-4 font-head text-3xl font-bold tracking-tight text-white">📊 แดชบอร์ด</h1>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        {TABLES.map((t, index) => <Stat key={t.table} {...t} index={index} />)}
+        {stats.map((t, index) => <Stat key={t.table} {...t} index={index} />)}
       </div>
 
       {canViewProducts && <div className="mt-5 grid gap-4 xl:grid-cols-2">
@@ -85,7 +89,7 @@ export default function Dashboard() {
               <h2 className="font-head text-lg font-bold text-white">🕘 รายการเปลี่ยนสต็อกล่าสุด</h2>
               <p className="text-xs text-mute">แสดงประวัติย้อนหลัง 3 วัน</p>
             </div>
-            {canViewHistory && <Link to="/history" className="text-xs font-semibold text-sky-200 hover:text-white">ดูประวัติทั้งหมด →</Link>}
+            {canViewHistory && <Link to="/history" className="shrink-0 text-xs font-semibold text-sky-200 hover:text-white">ดูประวัติทั้งหมด →</Link>}
           </div>
           {history.isLoading ? <div className="p-4 text-sm text-mute">กำลังโหลดประวัติ…</div>
             : history.error ? <div className="p-4 text-sm text-danger">โหลดประวัติไม่ได้</div>
@@ -110,9 +114,9 @@ export default function Dashboard() {
             <div className="flex items-center justify-between border-b border-line px-4 py-3">
               <div>
                 <h2 className="font-head text-lg font-bold text-white">⚠️ สินค้าใกล้หมด</h2>
-                <p className="text-xs text-mute">สต็อกเหลือ 5 ชิ้นหรือน้อยกว่า</p>
+                <p className="text-xs text-mute">สต็อกเหลือ {LOW_STOCK} ชิ้นหรือน้อยกว่า{lowStockAll.length > 0 && ` · ทั้งหมด ${fmtNum(lowStockAll.length)} รายการ`}</p>
               </div>
-              <Link to="/products" className="text-xs font-semibold text-sky-200 hover:text-white">ไปหน้าสินค้า →</Link>
+              <Link to="/products?stock=low" className="shrink-0 text-xs font-semibold text-sky-200 hover:text-white">ดูทั้งหมด →</Link>
             </div>
             {products.isLoading ? <div className="p-4 text-sm text-mute">กำลังโหลดสินค้า…</div>
               : products.error ? <div className="p-4 text-sm text-danger">โหลดสินค้าไม่ได้</div>
@@ -120,7 +124,7 @@ export default function Dashboard() {
                   : <div className="divide-y divide-line/60 px-4">
                     {lowStock.map((p) => {
                       const map = p.mapId ? maps.data?.find((m) => m.id === p.mapId) : undefined;
-                      return <Link key={p.id} to="/products" className="flex items-center justify-between gap-3 py-2.5 hover:text-white">
+                      return <Link key={p.id} to={`/products?q=${encodeURIComponent(p.name)}`} className="flex items-center justify-between gap-3 py-2.5 hover:text-white">
                         <span className="min-w-0 truncate font-medium text-ink">{p.name}{map && <span className="ml-2 text-xs text-teal-200">{map.icon} {map.name}</span>}</span>
                         <span className={`shrink-0 rounded-md px-2 py-1 font-head text-sm font-extrabold tabular-nums ${p.stock === 0 ? 'bg-danger/15 text-danger' : 'bg-orange/15 text-orange'}`}>{fmtNum(p.stock)} ชิ้น</span>
                       </Link>;

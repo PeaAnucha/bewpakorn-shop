@@ -1,4 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { errMsg } from '../lib/data';
 import type { MapRow } from '../lib/types';
 
 // ───────── Toast ─────────
@@ -19,7 +21,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[100] flex max-w-[90vw] flex-col gap-2">
+      <div role="status" aria-live="polite" className="pointer-events-none fixed bottom-4 right-4 z-[100] flex max-w-[90vw] flex-col gap-2">
         {items.map((t) => (
           <div key={t.id} className={`pointer-events-auto rounded-lg border bg-s2 px-4 py-3 text-sm font-semibold shadow-xl ${color[t.kind]}`}>{t.msg}</div>
         ))}
@@ -31,37 +33,67 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 // ───────── Modal ─────────
 // กล่องที่เปิดซ้อนกัน (เช่นกล่องยืนยันบนหน้ารายละเอียดสินค้า) ให้ปุ่ม Esc ปิดเฉพาะกล่องบนสุด
 const modalStack: object[] = [];
-export function Modal({ title, onClose, children, footer, wide }: {
-  title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean;
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]';
+/**
+ * วาดที่ document.body เสมอ: .card และ .modal-glass-panel ใช้ backdrop-filter ซึ่งทำให้ position: fixed ข้างในอิงกล่องนั้นแทนหน้าจอ
+ * (เดิมกล่องแก้ไขในหน้าแมพ/ไอดีร้านจึงไปโผล่กลางตารางยาวๆ นอกจอ)
+ * guard: มีข้อมูลที่ยังไม่บันทึก คลิกพื้นหลังแล้วไม่ปิด (เมื่อพิมพ์ในกล่องแล้วจะกันให้เอง)
+ */
+export function Modal({ title, onClose, children, footer, wide, guard }: {
+  title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; guard?: boolean;
 }) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const typed = useRef(false);
+  const titleId = useId();
+  const [opener] = useState(() => document.activeElement);
   useEffect(() => {
     const token = {};
+    const panel = panelRef.current;
     modalStack.push(token);
+    document.documentElement.style.overflow = 'hidden'; // หน้าด้านหลังไม่เลื่อนตาม
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
     const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && modalStack[modalStack.length - 1] === token) closeRef.current();
+      if (modalStack[modalStack.length - 1] !== token) return;
+      if (e.key === 'Escape') { closeRef.current(); return; }
+      if (e.key !== 'Tab' || !panel) return;
+      // วน Tab อยู่ในกล่อง ไม่หลุดไปกดปุ่มที่อยู่ข้างหลัง
+      const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      const edge = e.shiftKey ? items[0] : items[items.length - 1];
+      const inside = panel.contains(document.activeElement) && document.activeElement !== panel;
+      if (!items.length || (inside && document.activeElement !== edge)) return;
+      e.preventDefault();
+      (e.shiftKey ? items[items.length - 1] : items[0]).focus();
     };
     window.addEventListener('keydown', h);
     return () => {
       window.removeEventListener('keydown', h);
       modalStack.splice(modalStack.indexOf(token), 1);
+      if (!modalStack.length) document.documentElement.style.overflow = '';
+      setTimeout(() => { if (!panel?.isConnected && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true }); });
     };
-  }, []);
-  return (
+  }, [opener]);
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-3 backdrop-blur-sm sm:p-4"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={(e) => {
+        // กดที่แถบเลื่อนของพื้นหลังก็นับเป็นการกดพื้นหลัง ต้องไม่ปิดกล่อง
+        const onScrollbar = e.clientX >= e.currentTarget.clientWidth;
+        if (e.target === e.currentTarget && !onScrollbar && !typed.current && !guard) onClose();
+      }}
     >
-      <div className={`my-auto w-full ${wide ? 'max-w-2xl' : 'max-w-md'} rounded-lg shadow-2xl modal-glass-panel`}>
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onInput={() => { typed.current = true; }}
+        className={`my-auto w-full ${wide ? 'max-w-2xl' : 'max-w-md'} rounded-lg shadow-2xl outline-none modal-glass-panel`}>
         <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
-          <h2 className="min-w-0 break-words font-head text-xl font-bold tracking-tight">{title}</h2>
-          <button onClick={onClose} className="shrink-0 rounded-lg px-2 py-1 text-mute hover:bg-s2 hover:text-ink" aria-label="ปิด">✕</button>
+          <h2 id={titleId} className="min-w-0 break-words font-head text-xl font-bold tracking-tight">{title}</h2>
+          <button type="button" onClick={onClose} className="shrink-0 rounded-lg px-2 py-1 text-mute hover:bg-s2 hover:text-ink" aria-label="ปิด">✕</button>
         </div>
         <div className="p-5">{children}</div>
         {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-4">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -109,13 +141,17 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 }
 
 // ───────── อื่นๆ ─────────
-export const Field = ({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) => (
-  <label className="mb-3.5 block">
-    <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-mute">{label}</span>
-    {children}
-    {hint && <span className="mt-1 block text-xs text-faint">{hint}</span>}
-  </label>
-);
+/** group: ใช้เมื่อข้างในเป็นปุ่มหลายปุ่ม (ถ้าเป็น <label> การคลิกที่ว่างจะไปกดปุ่มแรกให้เอง) */
+export const Field = ({ label, children, hint, group }: { label: string; children: ReactNode; hint?: string; group?: boolean }) => {
+  const Tag = group ? 'div' : 'label';
+  return (
+    <Tag className="mb-3.5 block" {...(group ? { role: 'group', 'aria-label': label } : {})}>
+      <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-mute">{label}</span>
+      {children}
+      {hint && <span className="mt-1 block text-xs text-faint">{hint}</span>}
+    </Tag>
+  );
+};
 
 export const Spinner = () => (
   <div className="flex justify-center py-10"><div className="h-8 w-8 animate-spin rounded-full border-2 border-line border-t-accent" /></div>
@@ -126,13 +162,40 @@ export const Empty = ({ icon, text }: { icon: string; text: string }) => (
 );
 
 export const ErrorBox = ({ error }: { error: unknown }) => (
-  <div className="rounded-lg border border-danger/40 bg-danger/10 p-4 text-sm text-danger">โหลดข้อมูลล้มเหลว: {(error as Error)?.message ?? String(error)}</div>
+  <div className="rounded-lg border border-danger/40 bg-danger/10 p-4 text-sm text-danger">โหลดข้อมูลล้มเหลว: {errMsg(error)}</div>
 );
 
+/** กันทั้งเว็บเป็นจอขาวเมื่อหน้าใดหน้าหนึ่งเกิดข้อผิดพลาด (รวมถึงโหลดไฟล์ของหน้านั้นไม่ได้) */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+  state: { error: unknown } = { error: null };
+  static getDerivedStateFromError(error: unknown) { return { error: error ?? new Error('ไม่ทราบสาเหตุ') }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div role="alert" className="mx-auto my-10 max-w-md rounded-lg border border-danger/40 bg-s2 p-6 text-center">
+        <div className="mb-2 text-4xl">😵</div>
+        <p className="font-bold">หน้านี้เกิดข้อผิดพลาด</p>
+        <p className="mb-4 mt-1 break-words text-sm text-mute">{errMsg(this.state.error)}</p>
+        <button type="button" className="btn btn-p" onClick={() => window.location.reload()}>🔄 โหลดหน้าใหม่</button>
+      </div>
+    );
+  }
+}
+
 export function Thumb({ src, className = 'h-16 w-16' }: { src?: string | null; className?: string }) {
-  const [bad, setBad] = useState(false);
-  if (!src || bad) return <div className={`${className} flex shrink-0 items-center justify-center rounded-lg bg-s3 text-2xl`}>🎁</div>;
-  return <img src={src} alt="" onError={() => setBad(true)} className={`${className} shrink-0 rounded-lg object-cover`} loading="lazy" decoding="async" />;
+  const [badSrc, setBadSrc] = useState(''); // จำว่า URL ไหนเสีย เปลี่ยน URL แล้วต้องลองโหลดใหม่
+  if (!src || badSrc === src) return <div className={`${className} flex shrink-0 items-center justify-center rounded-lg bg-s3 text-2xl`}>🎁</div>;
+  return <img src={src} alt="" onError={() => setBadSrc(src)} className={`${className} shrink-0 rounded-lg object-cover`} loading="lazy" decoding="async" />;
+}
+
+/** รูปโปรไฟล์วงกลม ไม่มีรูปหรือโหลดไม่ได้จะแสดงอักษรแรกของชื่อ (className = ขนาดและขนาดตัวอักษร) */
+export function Avatar({ src, name, className = 'h-10 w-10 text-sm' }: { src?: string | null; name: string; className?: string }) {
+  const [badSrc, setBadSrc] = useState('');
+  return (
+    <div className={`${className} flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-accent/15 font-bold text-accent`}>
+      {src && badSrc !== src ? <img src={src} alt="" className="h-full w-full object-cover" onError={() => setBadSrc(src)} /> : (name.trim().slice(0, 1).toUpperCase() || '?')}
+    </div>
+  );
 }
 
 export const Chip = ({ children, tone = 'default', className = '' }: { children: ReactNode; tone?: 'default' | 'ok' | 'low' | 'shop' | 'off' | 'id' | 'map'; className?: string }) => {
@@ -171,15 +234,22 @@ export function MapChips({ maps, counts, total, selected, onSelect }: {
     return () => ro.disconnect();
   }, [maps.length, total]);
 
+  // แถวเดียวตอนย่อ: เลื่อนไปแถวที่มีแมพที่เลือกอยู่ ไม่งั้นจะไม่รู้ว่าเลือกแมพไหน (เช่นตอนนับสต็อกแล้วระบบพาไปแมพถัดไป)
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const active = el?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (el) el.scrollTop = !expanded && active ? active.offsetTop - (el.firstElementChild as HTMLElement).offsetTop : 0;
+  }, [selected, expanded, rowH, maps]);
+
   const cls = (on: boolean) =>
     `cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-semibold transition duration-200 ${on ? 'bg-accent text-black' : 'bg-teal-400/10 text-teal-200 ring-1 ring-teal-300/20 hover:bg-teal-400/20'}`;
   const count = (n: number, on: boolean) => <span className={`ml-1 text-xs ${on ? 'opacity-70' : 'text-mute'}`}>{n}</span>;
   return (
     <div className="flex items-start gap-2">
       <div ref={ref} className="flex min-w-0 flex-1 flex-wrap gap-2 overflow-hidden" style={expanded ? undefined : { maxHeight: rowH }}>
-        <button className={cls(selected === 'all')} onClick={() => onSelect('all')}>ทั้งหมด{count(total, selected === 'all')}</button>
+        <button type="button" aria-pressed={selected === 'all'} className={cls(selected === 'all')} onClick={() => onSelect('all')}>ทั้งหมด{count(total, selected === 'all')}</button>
         {maps.map((m) => (
-          <button key={m.id} className={cls(selected === m.id)} onClick={() => onSelect(m.id)}>
+          <button key={m.id} type="button" aria-pressed={selected === m.id} className={cls(selected === m.id)} onClick={() => onSelect(m.id)}>
             {m.icon} {m.name}{count(counts[m.id] ?? 0, selected === m.id)}
           </button>
         ))}
@@ -231,5 +301,3 @@ export const SortTabs = <K extends string>({ tabs, value, onChange }: { tabs: [K
     ))}
   </div>
 );
-
-

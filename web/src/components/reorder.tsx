@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  KeyboardSensor, MouseSensor, TouchSensor, useSensor, useSensors,
+  DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, useSensor, useSensors,
   type DragEndEvent, type DragStartEvent, type KeyboardCoordinateGetter,
 } from '@dnd-kit/core';
 import { arrayMove, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
@@ -99,6 +100,9 @@ export function SortableItem({ id, label, disabled, children }: {
     </div>
   );
 }
+
+/** ภาพที่ลอยตามเมาส์ วาดที่ body เพราะ backdrop-filter ของการ์ด/กล่องทำให้ตำแหน่ง fixed เพี้ยนไปจากเมาส์ */
+export const DragLayer = ({ children }: { children: ReactNode }) => createPortal(<DragOverlay>{children}</DragOverlay>, document.body);
 
 export const EdgeButtons = ({ onTop, onBottom, disabled }: { onTop: () => void; onBottom: () => void; disabled?: boolean }) => (
   <div className="flex gap-1">

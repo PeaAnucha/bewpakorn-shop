@@ -1,4 +1,5 @@
 import { useMemo, useState, type CSSProperties } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthProvider';
 import BulkProducts from '../components/BulkProducts';
 import ProductCatalogManager from '../components/ProductCatalogManager';
@@ -6,9 +7,10 @@ import ProductDetail from '../components/ProductDetail';
 import ProductForm from '../components/ProductForm';
 import ProductSortList from '../components/ProductSortList';
 import { Chip, Empty, ErrorBox, MapChips, Menu, Spinner, Thumb, useConfirm, useToast } from '../components/ui';
-import { deleteProducts, errMsg, saveProduct, useCatalog, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useShopIdsOrdered } from '../lib/data';
+import { deleteProducts, errMsg, quickUpdateProduct, useCatalog, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useShopIdsOrdered } from '../lib/data';
 import { downloadCsv, fmtNum, today } from '../lib/format';
 import { emptyShopIds, filterSortProducts, type SortKey, type TypeTab } from '../lib/products';
+import { LOW_STOCK, type StockLevelFilter } from '../lib/stockCount';
 import type { Product } from '../lib/types';
 
 const PAGE = 100;
@@ -39,27 +41,30 @@ function ProductThumb({ product }: { product: Product }) {
 function ProductQuickEdit({ product, onClose }: { product: Product; onClose: () => void }) {
   const toast = useToast();
   const refresh = useRefreshData();
-  const [stock, setStock] = useState(String(product.stock));
+  const [initialStock] = useState(String(product.stock));
+  const [stock, setStock] = useState(initialStock);
   const [thumbnail, setThumbnail] = useState(product.thumbnail ?? '');
   const [busy, setBusy] = useState(false);
 
   async function submit() {
+    // ส่งเฉพาะช่องที่แก้จริง: แก้แค่รูปต้องไม่เขียนยอดเก่าทับยอดที่เครื่องอื่นเพิ่งนับ
+    const nextStock = Math.max(0, parseInt(stock, 10) || 0);
+    const change = {
+      ...(!product.isBundle && stock.trim() !== '' && stock !== initialStock ? { stock: nextStock } : {}),
+      ...(thumbnail.trim() !== (product.thumbnail ?? '') ? { thumbnail: thumbnail.trim() } : {}),
+    };
+    if (!Object.keys(change).length) { onClose(); return; }
     setBusy(true);
     try {
-      await saveProduct(product.id, {
-        name: product.name, mapId: product.mapId ?? '', shopIdRef: product.shopIdRef ?? '',
-        stock: product.isBundle ? product.stock : Math.max(0, parseInt(stock, 10) || 0),
-        description: product.description ?? '', status: product.status, thumbnail: thumbnail.trim(),
-        isBundle: product.isBundle, bundleItems: product.bundleItems ?? [], sortOrder: product.sortOrder,
-      });
+      await quickUpdateProduct(product.id, change);
       await refresh('products');
-      toast('บันทึกสต็อกและรูปสินค้าแล้ว ✅');
+      toast('บันทึกแล้ว ✅');
       onClose();
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
   }
 
   return (
-    <div className="border-t border-line bg-s2/70 px-4 py-3" onClick={(e) => e.stopPropagation()}>
+    <form className="border-t border-line bg-s2/70 px-4 py-3" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <div className="grid gap-3 sm:grid-cols-[minmax(120px,180px)_minmax(220px,1fr)_auto] sm:items-end">
         <label className="text-xs font-semibold text-mute">จำนวนสต็อก{product.isBundle && <span className="ml-1 text-faint">(คำนวณอัตโนมัติ)</span>}
           <input className="inp mt-1" type="number" min={0} value={stock} disabled={product.isBundle || busy} onChange={(e) => setStock(e.target.value)} />
@@ -69,11 +74,11 @@ function ProductQuickEdit({ product, onClose }: { product: Product; onClose: () 
         </label>
         <div className="flex gap-2 sm:justify-end">
           <button type="button" className="btn btn-g btn-sm" disabled={busy} onClick={onClose}>ยกเลิก</button>
-          <button type="button" className="btn btn-p btn-sm" disabled={busy} onClick={submit}>{busy ? 'กำลังบันทึก…' : '💾 บันทึกด่วน'}</button>
+          <button type="submit" className="btn btn-p btn-sm" disabled={busy}>{busy ? 'กำลังบันทึก…' : '💾 บันทึกด่วน'}</button>
         </div>
       </div>
       {thumbnail && <div className="mt-2 flex items-center gap-2 text-xs text-mute"><Thumb src={thumbnail} className="h-10 w-10" />ตัวอย่างรูป</div>}
-    </div>
+    </form>
   );
 }
 
@@ -91,10 +96,13 @@ export default function ProductsPage() {
 
   const [selMap, setSelMap] = useState('all');
   const [selShopId, setSelShopId] = useState('');
-  const [q, setQ] = useState('');
+  // ลิงก์จากแดชบอร์ดส่งคำค้น/ระดับสต็อกมาทาง URL ได้ เช่น /products?stock=low
+  const [params] = useSearchParams();
+  const [q, setQ] = useState(params.get('q') ?? '');
   const [status, setStatus] = useState('');
   const [type, setType] = useState<TypeTab>('all');
-  const [sort, setSort] = useState<SortKey>('stock-desc');
+  const [stockF, setStockF] = useState<StockLevelFilter>(params.get('stock') === 'low' ? 'low' : '');
+  const [sort, setSort] = useState<SortKey>(stockF ? 'stock-asc' : 'stock-desc');
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [shown, setShown] = useState(PAGE);
   const [sortMode, setSortMode] = useState(false);
@@ -125,10 +133,10 @@ export default function ProductsPage() {
     return counts;
   }, [all, selMap]);
   const list = useMemo(() => {
-    const filtered = filterSortProducts(all, mapList, shopList, { q, status, type, mapId: selMap, sort });
+    const filtered = filterSortProducts(all, mapList, shopList, { q, status, type, mapId: selMap, sort, stock: stockF });
     if (selShopId === '__unassigned__') return filtered.filter((p) => !p.shopIdRef);
     return selShopId ? filtered.filter((p) => p.shopIdRef === selShopId) : filtered;
-  }, [all, mapList, shopList, q, status, type, selMap, sort, selShopId]);
+  }, [all, mapList, shopList, q, status, type, stockF, selMap, sort, selShopId]);
   // โหมดจัดเรียง: เฉพาะสินค้าทั้งหมดของแมพที่เลือก (ไม่กรอง) เรียงตามลำดับปัจจุบัน
   const sortList = useMemo(
     () => (sortMode && selMap !== 'all' ? filterSortProducts(all, mapList, shopList, { q: '', status: '', type: 'all', mapId: selMap, sort: 'custom' }) : []),
@@ -139,6 +147,8 @@ export default function ProductsPage() {
     : selShopId ? sortList.filter((p) => p.shopIdRef === selShopId) : sortList;
   const flags = useMemo(() => emptyShopIds(shopList, all, selMap), [shopList, all, selMap]);
   const selectedMap = mapList.find((m) => m.id === selMap);
+  // กำลังกรองไอดีจริงอยู่ (ไม่ใช่ "ทุกไอดี"/"ไม่ระบุไอดี") -> ล็อกไอดีนั้นให้ตอนเพิ่มสินค้าด้วย ไม่ต้องเลือกซ้ำ
+  const lockedShopId = selShopId && selShopId !== '__unassigned__' ? selShopId : '';
   const detail = detailId ? all.find((p) => p.id === detailId) ?? null : null;
 
   const canEdit = can('products', 'edit');
@@ -151,7 +161,7 @@ export default function ProductsPage() {
 
   function toggleSortMode() {
     if (sortMode) { setSortMode(false); return; }
-    setQ(''); setStatus(''); setType('all'); setSort('custom'); setPicked(new Set()); setSortMode(true);
+    setQ(''); setStatus(''); setType('all'); setStockF(''); setSort('custom'); setPicked(new Set()); setSortMode(true);
   }
 
   // คลิกแถวเพื่อเปิดรายละเอียด แต่ถ้าผู้ใช้กำลังลากเลือกข้อความ (เช่นคัดลอกชื่อ) ไม่ต้องเปิด
@@ -167,19 +177,22 @@ export default function ProductsPage() {
 
   async function remove(ids: string[]) {
     const label = ids.length === 1 ? `"${all.find((p) => p.id === ids[0])?.name}"` : `${ids.length} รายการ`;
-    if (!ids.length || !await confirmDialog({ title: 'ลบสินค้า', message: `ลบสินค้า ${label}?`, confirmLabel: '🗑️ ลบ', danger: true })) return;
+    const removing = new Set(ids);
+    const usedIn = all.filter((p) => p.isBundle && !removing.has(p.id) && p.bundleItems.some((b) => removing.has(b.productId)));
+    const warning = usedIn.length ? `\n⚠️ เป็นส่วนประกอบของเซ็ต ${usedIn.slice(0, 3).map((p) => `"${p.name}"`).join(', ')}${usedIn.length > 3 ? ` และอีก ${usedIn.length - 3} เซ็ต` : ''} ยอดเซ็ตจะคำนวณโดยไม่นับสินค้านี้` : '';
+    if (!ids.length || !await confirmDialog({ title: 'ลบสินค้า', message: `ลบสินค้า ${label}?${warning}`, confirmLabel: '🗑️ ลบ', danger: true })) return;
     try { await deleteProducts(ids); setPicked(new Set()); setDetailId(null); await refresh('products'); toast('ลบสำเร็จ'); } catch (e) { toast(errMsg(e), 'error'); }
   }
 
   function exportCsv() {
     const mapName = (id: string | null) => mapList.find((m) => m.id === id)?.name ?? '';
     downloadCsv(`products_${today()}.csv`, ['ชื่อสินค้า', 'แมพ', 'Shop ID', 'สต็อก', 'สถานะ', 'รายละเอียด', 'ประเภท'],
-      all.map((p) => [p.name, mapName(p.mapId), shopList.find((s) => s.id === p.shopIdRef)?.shopId ?? '', p.stock,
+      list.map((p) => [p.name, mapName(p.mapId), shopList.find((s) => s.id === p.shopIdRef)?.shopId ?? '', p.stock,
         p.status === 'active' ? 'ใช้งาน' : 'ปิด', p.description ?? '', p.isBundle ? 'บันเดิล' : 'เดี่ยว']));
   }
 
-  const loading = maps.isLoading || shops.isLoading || products.isLoading || shopIdMapBans.isLoading;
-  const error = maps.error || shops.error || products.error || shopIdMapBans.error;
+  const loading = maps.isLoading || shops.isLoading || products.isLoading || ghosts.isLoading || shopIdMapBans.isLoading;
+  const error = maps.error || shops.error || products.error || ghosts.error || shopIdMapBans.error;
 
   const countText = loading ? '…' : `${fmtNum(sortMode ? sortList.length : list.length)} รายการ`;
 
@@ -215,7 +228,7 @@ export default function ProductsPage() {
           {!sortMode && can('products', 'add') && <button className="btn btn-p btn-sm" onClick={() => setForm({ product: null })}>+ เพิ่มสินค้า</button>}
           {!sortMode && (
             <Menu items={[
-              { key: 'csv', label: '📥 ส่งออก CSV', hidden: !can('products', 'export'), onClick: exportCsv },
+              { key: 'csv', label: `📥 ส่งออก CSV (${fmtNum(list.length)} รายการที่แสดง)`, hidden: !can('products', 'export'), onClick: exportCsv },
               { key: 'bulk', label: '➕ เพิ่มหลายรายการ', hidden: !can('products', 'add'), onClick: () => setBulk(true) },
             ]} />
           )}
@@ -243,7 +256,7 @@ export default function ProductsPage() {
       {sortMode ? (
         <>
           <div className="mb-3 rounded-lg bg-s2 px-4 py-2.5 text-xs text-mute">
-            ↕️ ลากรายการ (หรือกดค้างบนมือถือ) เพื่อจัดลำดับ · ปุ่ม ⤒ ⤓ ย้ายไปบนสุด/ล่างสุด · บันทึกอัตโนมัติ · จัดเรียงเฉพาะไอดีที่เลือก โดยตำแหน่งไอดีอื่นในแมพคงเดิม
+            ↕️ ลากที่ ⠿ เพื่อจัดลำดับ (มือถือกดค้างที่ ⠿ แล้วลาก) · ปุ่ม ⤒ ⤓ ย้ายไปบนสุด/ล่างสุด · บันทึกอัตโนมัติ · จัดเรียงเฉพาะไอดีที่เลือก โดยตำแหน่งไอดีอื่นในแมพคงเดิม
           </div>
           {loading ? <Spinner /> : error ? <ErrorBox error={error} /> : !sortAccountList.length ? <Empty icon="🎁" text="ไอดีนี้ยังไม่มีสินค้าในแมพนี้" /> : <ProductSortList products={sortAccountList} orderContext={sortList} shops={shopList} />}
         </>
@@ -256,6 +269,9 @@ export default function ProductsPage() {
             </select>
             <select className="sel" aria-label="ประเภท" value={type} onChange={(e) => { setType(e.target.value as TypeTab); resetView(); }}>
               <option value="all">ทุกประเภท</option><option value="normal">📌 ปกติ</option><option value="bundle">📦 เซ็ต (Bundle)</option>
+            </select>
+            <select className="sel" aria-label="ระดับสต็อก" value={stockF} onChange={(e) => { setStockF(e.target.value as StockLevelFilter); resetView(); }}>
+              <option value="">ทุกระดับสต็อก</option><option value="low">⚠️ ต่ำ (≤{LOW_STOCK})</option><option value="zero">หมด (0)</option><option value="ok">ปกติ (&gt;{LOW_STOCK})</option>
             </select>
             <select className="sel" aria-label="เรียงลำดับ" value={sort} onChange={(e) => { setSort(e.target.value as SortKey); resetView(); }}>
               <option value="custom">เรียงตามลำดับ</option><option value="name">ชื่อ A→Z</option><option value="stock-asc">สต็อกน้อย→มาก</option>
@@ -281,7 +297,7 @@ export default function ProductsPage() {
           {picked.size > 0 && canDel && (
             <div className="sticky top-2 z-10 mb-2 flex items-center gap-3 rounded-lg bg-s3 px-4 py-2 text-sm shadow-lg shadow-black/40">
               <span className="font-semibold">เลือก {picked.size} รายการ</span>
-              <button className="btn btn-sm bg-danger text-white" onClick={() => remove([...picked])}>🗑️ ลบ</button>
+              <button className="btn btn-sm bg-danger text-white" onClick={() => void remove([...picked])}>🗑️ ลบ</button>
               <button className="btn btn-g btn-sm" onClick={() => setPicked(new Set())}>ยกเลิก</button>
             </div>
           )}
@@ -292,7 +308,7 @@ export default function ProductsPage() {
                 {canDel && (
                   <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-white/10 bg-[#242424]/90 px-3 py-2 text-xs font-bold uppercase tracking-[0.1em] text-mute">
                     <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(list.map((p) => p.id)))} />
-                    เลือกทั้งหมด
+                    เลือกทั้งหมด ({fmtNum(list.length)})
                   </label>
                 )}
                 {visible.map((p, index) => {
@@ -301,7 +317,7 @@ export default function ProductsPage() {
                   const lastEdited = editedAt(p.updatedAt);
                   const particleStyle = index < 12 ? { '--particle-delay': `${index * 45}ms` } as CSSProperties : undefined;
                   return (
-                    <div key={p.id} style={particleStyle} className={`product-card ${index < 12 ? 'product-card-assemble' : ''} overflow-hidden rounded-lg border border-lime-300/20 shadow-sm shadow-black/20 backdrop-blur-lg transition-[scale,border-color,box-shadow] hover:scale-[1.015] hover:border-lime-300/45`}>
+                    <div key={p.id} style={particleStyle} className={`product-card ${index < 12 ? 'product-card-assemble' : ''} overflow-hidden rounded-lg border border-lime-300/20 shadow-sm shadow-black/20 transition-[scale,border-color,box-shadow] hover:scale-[1.015] hover:border-lime-300/45`}>
                     <div role="button" tabIndex={0} aria-label={`ดูรายละเอียด ${p.name}`}
                       onClick={() => openDetailUnlessSelecting(p.id)}
                       onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); setDetailId(p.id); } }}
@@ -323,13 +339,13 @@ export default function ProductsPage() {
                         </div>
                       </div>
                       <div className="min-w-[76px] shrink-0 rounded-lg border border-white/10 bg-s2/90 px-2.5 py-2 text-center">
-                        <div className={`font-head text-xl font-extrabold leading-none tabular-nums sm:text-2xl ${p.stock <= 0 ? 'text-danger' : p.stock <= 5 ? 'text-warn' : 'text-white'}`}>{fmtNum(p.stock)}</div>
+                        <div className={`font-head text-xl font-extrabold leading-none tabular-nums sm:text-2xl ${p.stock <= 0 ? 'text-danger' : p.stock <= LOW_STOCK ? 'text-warn' : 'text-white'}`}>{fmtNum(p.stock)}</div>
                         <div className="mt-1 text-xs font-bold tracking-wide text-slate-200">ชิ้น</div>
                       </div>
                       {(canEdit || canDel) && (
                         <div className="flex shrink-0 gap-0.5 transition duration-200 md:opacity-0 md:focus-within:opacity-100 md:group-hover:opacity-100">
                           {canEdit && <button className="icon-btn" title="แก้สต็อก/รูปด่วน" aria-label={`แก้สต็อกและรูป ${p.name}`} aria-expanded={quickEditId === p.id} onClick={(e) => { e.stopPropagation(); setQuickEditId((id) => id === p.id ? null : p.id); }}>✏️</button>}
-                          {canDel && <button className="icon-btn" title="ลบ" aria-label={`ลบ ${p.name}`} onClick={(e) => { e.stopPropagation(); remove([p.id]); }}>🗑️</button>}
+                          {canDel && <button className="icon-btn" title="ลบ" aria-label={`ลบ ${p.name}`} onClick={(e) => { e.stopPropagation(); void remove([p.id]); }}>🗑️</button>}
                         </div>
                       )}
                     </div>
@@ -349,20 +365,18 @@ export default function ProductsPage() {
       )}
 
       {form && (
-        <ProductForm key={form.product?.id ?? 'new'} product={form.product} defaultMapId={selMap} maps={mapList} shops={shopList}
+        <ProductForm key={form.product?.id ?? 'new'} product={form.product} defaultMapId={selMap} defaultShopIdRef={lockedShopId} maps={mapList} shops={shopList}
           products={all} ghosts={ghosts.data ?? []} catalog={catalog.data ?? []} onClose={() => setForm(null)} />
       )}
       {detail && (
         <ProductDetail product={detail} maps={mapList} shops={shopList} products={all} ghosts={ghosts.data ?? []}
           canEdit={canEdit} canDelete={canDel} onClose={() => setDetailId(null)}
-          onEdit={() => { setDetailId(null); setForm({ product: detail }); }} onDelete={() => remove([detail.id])} />
+          onEdit={() => { setDetailId(null); setForm({ product: detail }); }} onDelete={() => void remove([detail.id])} />
       )}
-      {bulk && <BulkProducts maps={mapList} shops={shopList} defaultMapId={selMap} onClose={() => setBulk(false)} />}
+      {bulk && <BulkProducts maps={mapList} shops={shopList} products={all} catalog={catalog.data ?? []} defaultMapId={selMap} defaultShopId={lockedShopId} onClose={() => setBulk(false)} />}
       {catalogOpen && selectedMap && (
         <ProductCatalogManager map={selectedMap} canAdd={can('products', 'add')} canEdit={canEdit} canDel={canDel} onClose={() => setCatalogOpen(false)} />
       )}
     </div>
   );
 }
-
-

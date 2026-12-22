@@ -80,7 +80,7 @@ export const useShopIdMapBans = (enabled = true) => useQuery({
   },
 });
 export const useProducts = (enabled = true) => useQuery({ queryKey: ['products'], enabled, queryFn: async () => (await fetchAll('products', 'created_at', PRODUCT_COLUMNS)).map(toProduct) });
-export const useGhosts = () => useQuery({ queryKey: ['ghosts'], queryFn: async () => (await fetchAll('ghost_items', 'name', GHOST_COLUMNS)).map(toGhost) });
+export const useGhosts = () => useQuery({ queryKey: ['ghosts'], queryFn: fetchGhosts });
 /** แคตตาล็อกสินค้ากลางของทุกแมพ (รายการต้นแบบ ไม่มีสต็อก/ไอดีผูกอยู่) ใช้ "ดึงจากแคตตาล็อก" สร้างสินค้าจริงให้ไอดีใดก็ได้ */
 export const useCatalog = (enabled = true) => useQuery({
   queryKey: ['catalog'], enabled,
@@ -92,7 +92,7 @@ export const useStockHistory = (enabled = true, fetchAllRows = false) => useQuer
   queryFn: async (): Promise<StockHistoryEntry[]> => {
     const since = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
     const query = () => supabase.from('stock_history').select('id, item_type, item_id, item_name, action, old_stock, new_stock, actor_username, created_at')
-      .gte('created_at', since).order('created_at', { ascending: false });
+      .gte('created_at', since).order('created_at', { ascending: false }).order('id', { ascending: false }); // บันทึกหลายรายการพร้อมกันมีเวลาเท่ากัน ต้องเรียงด้วย id ไม่งั้นแบ่งหน้าแล้วซ้ำ/หาย
     let rows: any[] = [];
     if (fetchAllRows) {
       const size = 1000;
@@ -157,7 +157,8 @@ const REFRESH_KEYS: Record<RefreshScope, string[]> = {
   // สต็อกเซ็ตคำนวณจากส่วนประกอบ และการบันทึกสินค้าอาจสร้าง Ghost ใหม่ จึงโหลด products กับ ghosts คู่กันเสมอ
   products: ['products', 'ghosts', 'stockHistory', 'count'],
   // ลบแมพทำให้สินค้าในแมพนั้นกลายเป็นไม่ระบุแมพ (แคตตาล็อกของแมพนั้นถูกลบไปด้วยจาก on delete cascade)
-  maps: ['maps', 'products', 'catalog', 'count'],
+  // และล้างแมพของ Shop ID กับสถานะแบนในแมพนั้น
+  maps: ['maps', 'products', 'catalog', 'shopIds', 'stockCountShopIds', 'shopIdMapBans', 'count'],
   // ลบไอดีทำให้สินค้าที่ผูกไว้กลายเป็นไม่ระบุไอดี และลบสถานะแบนของไอดีนั้น
   shopIds: ['shopIds', 'stockCountShopIds', 'shopIdMapBans', 'products', 'count'],
   bans: ['shopIdMapBans'],
@@ -175,10 +176,16 @@ export function useRefreshData() {
 }
 
 // ───────── จัดการข้อผิดพลาด ─────────
+export const isNetworkError = (e: unknown) =>
+  /failed to fetch|networkerror|load failed|fetch failed/i.test((e as { message?: string })?.message ?? '');
 export function errMsg(e: unknown): string {
   const err = e as { code?: string; message?: string };
   const m = err?.message ?? String(e);
+  if (isNetworkError(e)) return 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่';
   if (err?.code === '23505') return 'ข้อมูลซ้ำกับที่มีอยู่แล้ว';
+  if (err?.code === '23503') return 'ข้อมูลที่อ้างอิงถูกลบไปแล้ว กรุณารีเฟรชหน้าแล้วลองใหม่';
+  if (err?.code === '22003') return 'ตัวเลขมากเกินกว่าที่ระบบรองรับ';
+  if (err?.code === 'PGRST202' || err?.code === 'PGRST205') return 'ฐานข้อมูลยังไม่รองรับฟีเจอร์นี้ (ต้องรัน migration ล่าสุดใน Supabase)';
   if (err?.code === '42501' || /row-level security|permission denied/i.test(m)) return 'ไม่มีสิทธิ์ทำรายการนี้';
   return m;
 }
@@ -196,6 +203,14 @@ const expectRows = (rows: any[] | null, n: number) => {
   if (!rows || rows.length < n) throw new Error(NO_EFFECT);
 };
 
+/** ลบเป็นชุดละ 200 รายการ: รหัสอยู่ใน URL (ยาวเกินจะถูกปฏิเสธ) และผลลัพธ์คืนได้สูงสุด 1,000 แถว */
+async function deleteRows(table: string, ids: string[]) {
+  for (let i = 0; i < ids.length; i += 200) {
+    const batch = ids.slice(i, i + 200);
+    expectRows(await run(supabase.from(table).delete().in('id', batch).select('id')), batch.length);
+  }
+}
+
 // ───────── แมพ ─────────
 export async function saveMap(id: string | null, v: { name: string; icon: string; description: string }) {
   const row = { name: v.name.trim(), icon: v.icon.trim() || '🗺️', description: v.description.trim() || null };
@@ -207,7 +222,7 @@ export async function reorderMaps(ids: string[]) {
   return run(supabase.rpc('reorder_maps', { p_ids: ids }));
 }
 export async function deleteMaps(ids: string[]) {
-  expectRows(await run(supabase.from('maps').delete().in('id', ids).select('id')), ids.length);
+  await deleteRows('maps', ids);
 }
 
 // ───────── Shop IDs ─────────
@@ -226,7 +241,7 @@ export async function reorderShopIds(ids: string[]) {
   return run(supabase.rpc('reorder_shop_ids', { p_ids: ids }));
 }
 export async function deleteShopIds(ids: string[]) {
-  expectRows(await run(supabase.from('shop_ids').delete().in('id', ids).select('id')), ids.length);
+  await deleteRows('shop_ids', ids);
 }
 export async function setShopIdMapBan(shopIdId: string, mapId: string, banned: boolean) {
   if (banned) return run(supabase.from('shop_id_map_bans').insert({ shop_id_id: shopIdId, map_id: mapId }));
@@ -250,6 +265,22 @@ export async function saveProduct(id: string | null, v: ProductInput): Promise<s
     }),
   );
 }
+/**
+ * แก้เฉพาะสต็อก/รูป โดยไม่แตะข้อมูลอื่นของสินค้า
+ * ห้ามใช้ saveProduct ที่นี่: save_product เขียนสต็อก Ghost ของเซ็ตใหม่จาก ghostStock ที่ส่งไป (ไม่ส่ง = 0)
+ * แต่ข้อมูลเซ็ตในเครื่องมียอด Ghost เก่าหรือไม่มีเลย การแก้แค่รูปของเซ็ตจึงเคยล้างยอด Ghost จริง
+ */
+export async function quickUpdateProduct(id: string, v: { stock?: number; thumbnail?: string }) {
+  const row = { ...(v.stock !== undefined ? { stock: v.stock } : {}), ...(v.thumbnail !== undefined ? { image_url: v.thumbnail || null } : {}) };
+  expectRows(await run(supabase.from('products').update(row).eq('id', id).select('id')), 1);
+}
+/** ยอดล่าสุดจากฐานข้อมูล ใช้ตอนบันทึกฟอร์มที่ผู้ใช้ไม่ได้แก้ยอด กันเขียนยอดเก่าทับยอดที่เครื่องอื่นเพิ่งนับ */
+export async function fetchProductStock(id: string): Promise<number> {
+  const row = await run(supabase.from('products').select('stock').eq('id', id).maybeSingle()) as { stock: number } | null;
+  if (!row) throw new Error('ไม่พบสินค้า อาจถูกลบไปแล้ว');
+  return row.stock;
+}
+export const fetchGhosts = async (): Promise<Ghost[]> => (await fetchAll('ghost_items', 'name', GHOST_COLUMNS)).map(toGhost);
 export interface BulkProductInput { name: string; mapId: string; shopIdRef: string; stock: number; description: string; status: string; thumbnail: string }
 export async function addProducts(items: BulkProductInput[]) {
   const rows = items.map((v) => ({
@@ -259,7 +290,7 @@ export async function addProducts(items: BulkProductInput[]) {
   await run(supabase.from('products').insert(rows));
 }
 export async function deleteProducts(ids: string[]) {
-  expectRows(await run(supabase.from('products').delete().in('id', ids).select('id')), ids.length);
+  await deleteRows('products', ids);
 }
 export async function bulkUpdateSort(items: { id: string; sort: number | null }[]) {
   return run(supabase.rpc('bulk_update_sort', { p_items: items }));
@@ -277,7 +308,7 @@ export async function addCatalogItems(items: CatalogItemInput[]) {
   await run(supabase.from('product_catalog').insert(rows));
 }
 export async function deleteCatalogItems(ids: string[]) {
-  expectRows(await run(supabase.from('product_catalog').delete().in('id', ids).select('id')), ids.length);
+  await deleteRows('product_catalog', ids);
 }
 /** บันทึกลำดับรายการแคตตาล็อกของแมพเดียวทั้งชุด */
 export async function reorderCatalogItems(ids: string[]) {
@@ -339,12 +370,13 @@ export const usePermRows = (enabled: boolean) => useQuery({
   queryFn: async (): Promise<PermRow[]> => (await run(supabase.from('permissions').select('role, page, actions'))) as PermRow[],
 });
 
-export async function saveEmployee(id: string | null, v: { name: string; position: string; email: string; pronoun: string; rank: string }) {
+/** rank = null: ไม่แตะยศ/สรรพนาม (ฐานข้อมูลให้แก้ได้เฉพาะ admin) */
+export async function saveEmployee(id: string | null, v: { name: string; position: string; email: string; rank: { pronoun: string; rank: string } | null }) {
   const row = { name: v.name.trim(), position: v.position.trim() || null, email: v.email.trim() || null };
   let empId = id;
   if (id) expectRows(await run(supabase.from('employees').update(row).eq('id', id).select('id')), 1);
   else empId = (await run(supabase.from('employees').insert(row).select('id').single()) as { id: string }).id;
-  await saveRank(empId!, v.pronoun, v.rank);
+  if (v.rank) await saveRank(empId!, v.rank.pronoun, v.rank.rank);
 }
 export async function saveRank(employeeId: string, pronoun: string, rank: string) {
   const p = pronoun.trim(), r = rank.trim();
@@ -383,7 +415,7 @@ export async function removeAccount(id: string) {
 /** เปลี่ยน PIN ของตัวเอง: ยืนยัน PIN เดิมก่อน แล้วค่อยตั้งใหม่ */
 export async function changeOwnPin(username: string, oldPin: string, newPin: string) {
   const { error: e1 } = await supabase.auth.signInWithPassword({ email: toEmail(username), password: toPassword(oldPin) });
-  if (e1) throw new Error('PIN เดิมไม่ถูกต้อง');
+  if (e1) throw new Error(isNetworkError(e1) ? errMsg(e1) : 'PIN เดิมไม่ถูกต้อง');
   const { error: e2 } = await supabase.auth.updateUser({ password: toPassword(newPin) });
   if (e2) throw new Error(errMsg(e2));
 }

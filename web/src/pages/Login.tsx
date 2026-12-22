@@ -5,7 +5,7 @@ import LoginLogoScene from '../components/LoginLogoScene';
 import StaticBackground from '../components/StaticBackground';
 
 export default function Login() {
-  const { signIn } = useAuth();
+  const { signIn, notice } = useAuth();
   const [busy, setBusy] = useState(false);
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
@@ -42,10 +42,8 @@ export default function Login() {
         <label htmlFor="login-pin" className="mb-1 block text-xs font-bold uppercase tracking-wider text-mute">PIN</label>
         <input id="login-pin" className="inp mb-3.5" type="password" value={pin} onChange={(e) => setPin(e.target.value)} autoComplete="current-password" />
         <button className="btn btn-p w-full py-3 font-head" disabled={busy}>{busy ? 'กำลังเข้าสู่ระบบ…' : 'เข้าสู่ระบบ'}</button>
-        <div className="mt-2 min-h-[18px] text-center text-sm text-danger">{err}</div>
+        <div role="alert" className="mt-2 min-h-[18px] text-center text-sm text-danger">{err || notice}</div>
       </form>
     </div>
   );
 }
-
-

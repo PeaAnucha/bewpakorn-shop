@@ -6,7 +6,7 @@ import { Chip, Empty, ErrorBox, MapChips, Spinner, Thumb, useConfirm, useToast }
 import { applyStockCountRound, errMsg, setShopIdMapBan, stockCountRoundKey, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useStockCountShopIds, useStockCountRound, type StockCountAction, type StockCountEntry } from '../lib/data';
 import { fmtNum } from '../lib/format';
 import { mapCtx, sortProducts, type SortKey } from '../lib/products';
-import { applyCountedStock, buildStockCountItems, findNextPendingAccount, findNextPendingMap, isSkippedStockItem, parseStockDraft, planNextAfterCount, stockLevelMatches, summarizeStockCount, type StockDraft, type StockLevelFilter } from '../lib/stockCount';
+import { LOW_STOCK as LOW, applyCountedStock, buildStockCountItems, findNextPendingAccount, findNextPendingMap, isSkippedStockItem, parseStockDraft, planNextAfterCount, stockLevelMatches, summarizeStockCount, type StockDraft, type StockLevelFilter } from '../lib/stockCount';
 import type { Ghost, MapRow, Product, StockCountRound } from '../lib/types';
 
 type TypeF = '' | 'normal' | 'bundle' | 'ghost';
@@ -37,7 +37,6 @@ function loadStockFilters(username: string): StockFilters {
     };
   } catch { return DEFAULT_FILTERS; }
 }
-const LOW = 5;
 const EMPTY_ENTRIES: StockDraft['entries'] = {};
 const GHOST_PREFIX = '__ghost__:';
 const ghostKey = (name: string) => name.trim().toLocaleLowerCase();
@@ -66,6 +65,7 @@ function CountInput({ value, onChange, onEnter, canSubmit, dirty, disabled }: { 
       className={`inp min-w-0 flex-1 text-center font-head text-base font-bold ${dirty ? '!border-warn !text-warn' : ''}`}
       onChange={(e) => { setText(e.target.value); onChange(Math.max(0, parseInt(e.target.value, 10) || 0)); }}
       onFocus={(e) => e.target.select()}
+      onBlur={() => setText(String(value))}
       onKeyDown={(e) => { if (e.key === 'Enter' && canSubmit) { e.preventDefault(); onEnter(); } }} />
   );
 }
@@ -272,7 +272,7 @@ export default function StockCountPage() {
 
   const pList = useMemo(() => {
     if (typeF === 'ghost') return [];
-    const k = q.toLowerCase();
+    const k = q.trim().toLowerCase();
     const list = (products.data ?? []).filter((p) => {
       if (p.status === 'inactive') return false;
       if (k && !p.name.toLowerCase().includes(k) && !(p.description ?? '').toLowerCase().includes(k)) return false;
@@ -280,29 +280,29 @@ export default function StockCountPage() {
       if (acctF && p.shopIdRef !== acctF) return false;
       if (typeF === 'normal' && p.isBundle) return false;
       if (typeF === 'bundle' && !p.isBundle) return false;
-      return stockLevelMatches(draftEntries[`p:${p.id}`]?.stock ?? p.stock, stockF, LOW);
+      // กรองและเรียงด้วยยอดที่บันทึกแล้ว ไม่ใช่ยอดที่กำลังพิมพ์ ไม่งั้นการ์ดจะหายหรือย้ายที่ระหว่างพิมพ์
+      return stockLevelMatches(p.stock, stockF);
     });
     return sortProducts(list, sort, mapCtx(mapList));
-  }, [products.data, q, mapF, acctF, typeF, stockF, sort, draftEntries, mapList]);
+  }, [products.data, q, mapF, acctF, typeF, stockF, sort, mapList]);
 
   const gList = useMemo(() => {
     if (typeF !== '' && typeF !== 'ghost') return [];
     const k = q.trim().toLocaleLowerCase();
-    const stockOf = (g: Ghost) => draftEntries[`g:${g.id}`]?.stock ?? g.stock;
     const list = (ghosts.data ?? []).filter((g) => {
       const usedIn = (ghostUsage.get(g.id) ?? []).filter((p) => (!mapF || p.mapId === mapF) && (!acctF || p.shopIdRef === acctF));
       if (mapF && !usedIn.some((p) => p.mapId === mapF)) return false;
       if (acctF && !usedIn.some((p) => p.shopIdRef === acctF)) return false;
       if (k && !g.name.toLocaleLowerCase().includes(k) && !(g.note ?? '').toLocaleLowerCase().includes(k) && !usedIn.some((p) => p.name.toLocaleLowerCase().includes(k))) return false;
-      return stockLevelMatches(stockOf(g), stockF, LOW);
+      return stockLevelMatches(g.stock, stockF);
     });
     const num = (g: Ghost) => (g.sortOrder === null ? 9999 : g.sortOrder);
     if (sort === 'custom') list.sort((a, b) => num(a) - num(b));
     else if (sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name, 'th'));
-    else if (sort === 'stock-asc') list.sort((a, b) => stockOf(a) - stockOf(b));
-    else if (sort === 'stock-desc') list.sort((a, b) => stockOf(b) - stockOf(a));
+    else if (sort === 'stock-asc') list.sort((a, b) => a.stock - b.stock);
+    else if (sort === 'stock-desc') list.sort((a, b) => b.stock - a.stock);
     return list;
-  }, [ghosts.data, ghostUsage, q, mapF, acctF, typeF, stockF, sort, draftEntries]);
+  }, [ghosts.data, ghostUsage, q, mapF, acctF, typeF, stockF, sort]);
 
   const bannedProducts = pList.filter(isProductBanned);
   const countPList = pList.filter((p) => (!p.mapId || !skippedMapIds.has(p.mapId)) && !isProductBanned(p));
@@ -530,7 +530,8 @@ export default function StockCountPage() {
   const productDone = productCountable.filter((p) => countedIds.has(`p:${p.id}`)).length;
   const ghostDone = countGList.filter((g) => countedIds.has(`g:${g.id}`)).length;
   const countPercent = summary.total ? Math.floor((summary.counted + summary.skipped) * 100 / summary.total) : 0;
-  const visiblePList = productCountF === 'all' ? countPList : countPList.filter((p) => !p.isBundle && countedIds.has(`p:${p.id}`) === (productCountF === 'counted'));
+  // เซ็ตไม่ต้องนับ (คำนวณจากส่วนประกอบ) เลือกดูเฉพาะเซ็ตจึงแสดงทุกเซ็ตโดยไม่สนตัวกรองนับแล้ว/ยังไม่นับ
+  const visiblePList = productCountF === 'all' || typeF === 'bundle' ? countPList : countPList.filter((p) => !p.isBundle && countedIds.has(`p:${p.id}`) === (productCountF === 'counted'));
   const visibleGList = ghostCountF === 'all' ? countGList : countGList.filter((g) => countedIds.has(`g:${g.id}`) === (ghostCountF === 'counted'));
 
   useEffect(() => {

@@ -41,7 +41,7 @@ const PAGES: Record<string, JSX.Element> = Object.fromEntries(Object.entries(PAG
 }));
 
 export default function App() {
-  const { loading, session, profile, can } = useAuth();
+  const { loading, session, profile, loadError, retry, signOut, can } = useAuth();
   const allowed = NAV.filter((n) => !n.perm || can(n.perm[0], n.perm[1]));
   const allowedKey = allowed.map((n) => n.path).join(',');
 
@@ -60,6 +60,16 @@ export default function App() {
   }, [session, profile, allowedKey]);
 
   if (loading) return <div className="flex min-h-screen items-center justify-center text-mute">กำลังโหลด…</div>;
+  if (session && loadError) return (
+    <div role="alert" className="flex min-h-screen flex-col items-center justify-center gap-4 px-4 text-center">
+      <p className="font-bold">โหลดข้อมูลบัญชีไม่สำเร็จ</p>
+      <p className="max-w-md text-sm text-mute">{loadError}</p>
+      <div className="flex gap-2">
+        <button type="button" className="btn btn-p" onClick={retry}>🔄 ลองใหม่</button>
+        <button type="button" className="btn btn-g" onClick={() => void signOut()}>ออกจากระบบ</button>
+      </div>
+    </div>
+  );
   if (!session || !profile) return <Login />;
 
   const home = allowed[0]?.path ?? 'schedule';

@@ -1,4 +1,5 @@
-import type { MapRow, Product, ShopIdRow } from './types.ts';
+import { stockLevelMatches, type StockLevelFilter } from './stockCount.ts';
+import type { BundleItem, CatalogItem, MapRow, Product, ShopIdRow } from './types.ts';
 
 export type SortKey = 'custom' | 'name' | 'stock-asc' | 'stock-desc' | 'map';
 export type TypeTab = 'all' | 'normal' | 'bundle';
@@ -9,6 +10,7 @@ export interface ProductFilter {
   type: TypeTab;
   mapId: string; // 'all' หรือ id
   sort: SortKey;
+  stock?: StockLevelFilter;
 }
 
 const th = (a: string, b: string) => a.localeCompare(b, 'th');
@@ -64,18 +66,21 @@ export function filterSortProducts(products: Product[], maps: MapRow[], shopIds:
   if (f.status) list = list.filter((p) => p.status === f.status);
   if (f.type === 'normal') list = list.filter((p) => !p.isBundle);
   else if (f.type === 'bundle') list = list.filter((p) => p.isBundle);
+  if (f.stock) list = list.filter((p) => stockLevelMatches(p.stock, f.stock!));
   return sortProducts(list, f.sort, ctx);
 }
 
-/** ไอดีร้านที่ไม่มีสินค้าเลย / สินค้าหมดทั้งหมด (ภายในแมพที่เลือก หรือทุกแมพ) */
+/**
+ * ไอดีร้านที่ไม่มีสินค้าเลย / สินค้าหมดทั้งหมด (ภายในแมพที่เลือก หรือทุกแมพ)
+ * ไอดีเดียวขายได้หลายแมพ (shop_ids.map_id เป็นแค่ค่าเริ่มต้น) จึงตรวจทุกไอดีที่มีสินค้าในแมพนั้นด้วย
+ */
 export function emptyShopIds(shopIds: ShopIdRow[], products: Product[], mapId: string) {
-  const scope = mapId === 'all' ? shopIds : shopIds.filter((s) => s.mapId === mapId);
   const relevant = mapId === 'all' ? products : products.filter((p) => p.mapId === mapId);
   const empty: ShopIdRow[] = [];
   const outOfStock: ShopIdRow[] = [];
-  for (const s of scope) {
+  for (const s of shopIds) {
     const mine = relevant.filter((p) => p.shopIdRef === s.id);
-    if (!mine.length) empty.push(s);
+    if (!mine.length) { if (mapId === 'all' || s.mapId === mapId) empty.push(s); }
     else if (mine.reduce((sum, p) => sum + p.stock, 0) <= 0) outOfStock.push(s);
   }
   return { empty, outOfStock };
@@ -94,4 +99,51 @@ export function mergeIntoGlobal(globalIds: string[], subsetNewOrder: string[]): 
   const subset = new Set(subsetNewOrder);
   let k = 0;
   return globalIds.map((id) => (subset.has(id) ? subsetNewOrder[k++] : id));
+}
+
+const normName = (s: string) => s.trim().toLowerCase();
+
+/** รายการให้เลือกด้วยรูป+ชื่อแทนการพิมพ์ (ใช้ในฟอร์มเพิ่มสินค้าเดี่ยวและหลายรายการ) */
+export interface PickableItem {
+  key: string;
+  name: string;
+  mapId: string | null;
+  description: string | null;
+  thumbnail: string | null;
+  isBundle: boolean;
+  bundleItems: BundleItem[];
+}
+
+function fillMissing(item: PickableItem, from: { thumbnail: string | null; description: string | null }) {
+  item.thumbnail ||= from.thumbnail;
+  item.description ||= from.description;
+}
+
+/** ตัวระบุสินค้าซ้ำ: ชื่อเดียวกัน (ไม่สนตัวพิมพ์/เว้นวรรคหัวท้าย) ของไอดีเดียวกันในแมพเดียวกัน กติกาเดียวกับ apply_catalog_to_shop_id */
+export const duplicateKey = (p: { name: string; mapId: string | null; shopIdRef: string | null }) => `${p.mapId || ''}\u0000${p.shopIdRef || ''}\u0000${normName(p.name)}`;
+
+/**
+ * รวมแคตตาล็อกกับสินค้าที่มีอยู่แล้ว ไม่ซ้ำชื่อ (ไม่สนตัวพิมพ์เล็กใหญ่/เว้นวรรคหัวท้าย)
+ * ถ้าระบุ mapId จะกรองเฉพาะแมพนั้น ไม่ระบุ = ทุกแมพ · รายการชื่อซ้ำ (ไอดีอื่นหรือแคตตาล็อก) เติมรูป/รายละเอียดให้เฉพาะช่องที่ยังไม่มี
+ * โครงสร้าง Bundle มาจากสินค้าที่มีอยู่เท่านั้น (แคตตาล็อกยังไม่รองรับ Bundle)
+ */
+export function buildPickItems(products: Product[], catalog: CatalogItem[], mapId: string): PickableItem[] {
+  const byKey = new Map<string, PickableItem>();
+  for (const p of products) {
+    if (mapId && p.mapId !== mapId) continue;
+    const key = normName(p.name);
+    const existing = byKey.get(key);
+    if (existing) fillMissing(existing, p);
+    else byKey.set(key, { key, name: p.name, mapId: p.mapId, description: p.description, thumbnail: p.thumbnail, isBundle: p.isBundle, bundleItems: p.bundleItems });
+  }
+  for (const c of catalog) {
+    if (mapId && c.mapId !== mapId) continue;
+    const key = normName(c.name);
+    const existing = byKey.get(key);
+    if (existing) fillMissing(existing, c);
+    else {
+      byKey.set(key, { key, name: c.name, mapId: c.mapId, description: c.description, thumbnail: c.thumbnail, isBundle: false, bundleItems: [] });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, 'th'));
 }

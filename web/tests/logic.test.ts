@@ -4,11 +4,13 @@ import { test } from 'node:test';
 import { calcBundle } from '../src/lib/bundle.ts';
 import { cleanPerms, toggleAction } from '../src/lib/perms.ts';
 import { userSetCommand } from '../src/lib/cmd.ts';
-import { emptyShopIds, filterSortProducts, mergeIntoGlobal, orderShopIds } from '../src/lib/products.ts';
+import { onlineUserIds } from '../src/lib/presence.ts';
+import { buildPickItems, duplicateKey, emptyShopIds, filterSortProducts, mergeIntoGlobal, orderShopIds } from '../src/lib/products.ts';
 
 const P = (o: any) => ({ id: 'x', name: 'x', mapId: null, shopIdRef: null, stock: 0, description: null, status: 'active', thumbnail: null,
   isBundle: false, bundleItems: [], sortOrder: null, createdAt: '', updatedAt: '', ...o });
 const G = (o: any) => ({ id: 'g', name: 'g', stock: 0, note: null, sortOrder: null, updatedAt: '', ...o });
+const C = (o: any) => ({ id: 'c', mapId: 'm1', name: 'c', description: null, thumbnail: null, sortOrder: null, createdAt: '', updatedAt: '', ...o });
 
 test('calcBundle matches calc_bundle_stock in the database', () => {
   const prods = [P({ id: 'a', name: 'A', stock: 23 }), P({ id: 'b', name: 'B', stock: 10 }), P({ id: 'bundle', isBundle: true, stock: 99 })];
@@ -51,6 +53,82 @@ test('filterSortProducts filters and sorts', () => {
   assert.deepEqual(filterSortProducts(list, maps, shops, { ...F, mapId: 'm2' }).map((p) => p.id), ['3']);
 });
 
+test('buildPickItems merges catalog and existing products by name', () => {
+  const prods = [
+    P({ id: 'p1', name: 'ดาบไฟ', mapId: 'm1', thumbnail: 'p1.png', description: 'ของเดิม' }),
+    P({ id: 'p2', name: 'โล่เหล็ก', mapId: 'm1', thumbnail: null, description: null }),
+    P({ id: 'p3', name: 'Set', mapId: 'm1', isBundle: true, bundleItems: [{ productId: 'p1', ratio: 2 }] }),
+    P({ id: 'p4', name: 'คทา', mapId: 'm2' }),
+  ];
+  const catalog = [
+    C({ id: 'c1', mapId: 'm1', name: '  ดาบไฟ  ', thumbnail: 'c1.png', description: 'จากแคตตาล็อก' }), // ชื่อซ้ำ p1 (เว้นวรรคต่างกันไม่นับซ้ำ) — ของเดิมต้องไม่ถูกทับ
+    C({ id: 'c2', mapId: 'm1', name: 'โล่เหล็ก', thumbnail: 'c2.png', description: 'โล่กันดาบ' }), // เติมรูป/รายละเอียดให้ p2 ที่ยังว่าง
+    C({ id: 'c3', mapId: 'm1', name: 'คทาเวท', thumbnail: 'c3.png' }), // มีแต่ในแคตตาล็อก
+    C({ id: 'c4', mapId: 'm2', name: 'โล่เหล็ก' }), // คนละแมพ ไม่ควรปนตอนกรอง m1
+  ];
+
+  const m1Items = buildPickItems(prods, catalog, 'm1');
+  assert.deepEqual(
+    m1Items.map((i) => i.name).sort((a, b) => a.localeCompare(b, 'th')),
+    ['คทาเวท', 'ดาบไฟ', 'โล่เหล็ก', 'Set'].sort((a, b) => a.localeCompare(b, 'th')),
+    'merged, deduped by name, scoped to m1',
+  );
+
+  const sword = m1Items.find((i) => i.name === 'ดาบไฟ')!;
+  assert.equal(sword.thumbnail, 'p1.png', 'existing product image wins over catalog');
+  assert.equal(sword.description, 'ของเดิม', 'existing product description wins over catalog');
+
+  const shield = m1Items.find((i) => i.name === 'โล่เหล็ก')!;
+  assert.equal(shield.thumbnail, 'c2.png', 'catalog fills in missing image');
+  assert.equal(shield.description, 'โล่กันดาบ', 'catalog fills in missing description');
+
+  const bundle = m1Items.find((i) => i.name === 'Set')!;
+  assert.equal(bundle.isBundle, true);
+  assert.deepEqual(bundle.bundleItems, [{ productId: 'p1', ratio: 2 }]);
+
+  const catalogOnly = m1Items.find((i) => i.name === 'คทาเวท')!;
+  assert.equal(catalogOnly.isBundle, false, 'catalog-only items are never bundles');
+  assert.ok(!m1Items.some((i) => i.name === 'คทา'), 'products from other maps excluded when mapId given');
+
+  const allItems = buildPickItems(prods, catalog, '');
+  assert.ok(allItems.some((i) => i.name === 'คทา'), 'no mapId = include every map');
+});
+
+test('buildPickItems fills gaps from same-name products of other shop IDs', () => {
+  const items = buildPickItems([
+    P({ id: 'p1', name: 'ดาบ', mapId: 'm1', shopIdRef: 's1' }),
+    P({ id: 'p2', name: ' ดาบ ', mapId: 'm1', shopIdRef: 's2', thumbnail: 'p2.png', description: 'จากไอดีอื่น' }),
+  ], [], 'm1');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].thumbnail, 'p2.png');
+  assert.equal(items[0].description, 'จากไอดีอื่น');
+});
+
+test('stock level filter', () => {
+  const L = [P({ id: 'zero', stock: 0 }), P({ id: 'low', stock: 5 }), P({ id: 'ok', stock: 6 })];
+  const F = { q: '', status: '', type: 'all', mapId: 'all', sort: 'stock-asc' } as const;
+  const ids = (stock: any) => filterSortProducts(L, [], [], { ...F, stock }).map((p) => p.id);
+  assert.deepEqual(ids(undefined), ['zero', 'low', 'ok']);
+  assert.ok(ids('low').includes('low') && !ids('low').includes('ok'), 'low = at or under the threshold');
+  assert.deepEqual(ids('zero'), ['zero']);
+  assert.deepEqual(ids('ok'), ['ok']);
+});
+
+test('duplicateKey: same name, map and shop ID only', () => {
+  const a = duplicateKey({ name: ' ดาบ A ', mapId: 'm1', shopIdRef: 's1' });
+  assert.equal(a, duplicateKey({ name: 'ดาบ a', mapId: 'm1', shopIdRef: 's1' }));
+  assert.notEqual(a, duplicateKey({ name: 'ดาบ a', mapId: 'm2', shopIdRef: 's1' }), 'one shop ID may sell the same item in two maps');
+  assert.notEqual(a, duplicateKey({ name: 'ดาบ a', mapId: 'm1', shopIdRef: 's2' }));
+});
+
+test('onlineUserIds uses a 90 second window and tolerates a slow client clock', () => {
+  const now = Date.parse('2026-01-01T00:10:00Z');
+  const row = (userId: string, secondsAgo: number) => ({ userId, lastSeenAt: new Date(now - secondsAgo * 1000).toISOString() });
+  assert.deepEqual([...onlineUserIds([row('a', 10), row('b', 90), row('c', 91)], now)], ['a', 'b']);
+  assert.deepEqual([...onlineUserIds([row('a', -120), row('b', 300)], now)], ['a'], 'client clock 2 minutes slow: a is online, b is not');
+  assert.equal(onlineUserIds([{ userId: 'x', lastSeenAt: 'bad' }], now).size, 0);
+});
+
 test('emptyShopIds flags empty and out-of-stock account IDs', () => {
   const e = emptyShopIds(shops, list, 'm1');
   assert.deepEqual(e.empty.map((s) => s.id), ['s2'], 's2 has no products');
@@ -58,6 +136,9 @@ test('emptyShopIds flags empty and out-of-stock account IDs', () => {
   const all = emptyShopIds(shops, list.map((p) => (p.id === '1' ? { ...p, stock: 0 } : p)), 'all');
   assert.deepEqual(all.outOfStock.map((s) => s.id), ['s1'], 's1 total stock 0');
   assert.deepEqual(all.empty.map((s) => s.id), ['s2']);
+  // s1 มีแมพเริ่มต้น m1 แต่ขายของใน m2 ด้วย และของใน m2 หมด
+  const multi = emptyShopIds(shops, [...list, P({ id: '9', name: 'อื่น', mapId: 'm2', shopIdRef: 's1', stock: 0 })], 'm2');
+  assert.deepEqual(multi.outOfStock.map((s) => s.id), ['s1'], 'an ID is checked in every map it sells in');
 });
 
 test('custom/map sort follow the user map order', () => {

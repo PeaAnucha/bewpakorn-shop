@@ -39,8 +39,10 @@ export function summarizeStockCount(items: StockCountItem[], countedIds: Readonl
   return { counted, skipped, pending, total: items.length };
 }
 
+/** เหลือไม่เกินเท่านี้ถือว่าสต็อกต่ำ (ใช้ตรงกันทุกหน้า) */
+export const LOW_STOCK = 5;
 export type StockLevelFilter = '' | 'low' | 'zero' | 'ok';
-export function stockLevelMatches(stock: number, filter: StockLevelFilter, low: number) {
+export function stockLevelMatches(stock: number, filter: StockLevelFilter, low = LOW_STOCK) {
   if (filter === 'low') return stock <= low;
   if (filter === 'zero') return stock === 0;
   if (filter === 'ok') return stock > low;
@@ -141,7 +143,7 @@ export function applyCountedStock(products: Product[], ghosts: Ghost[], counted:
   return { products: nextProducts, ghosts: nextGhosts };
 }
 
-export type StockDraftEntry ={ stock: number; expectedStock: number };
+export type StockDraftEntry = { stock: number; expectedStock: number };
 export type StockDraft = { roundId: string | null; entries: Record<string, StockDraftEntry> };
 
 export function parseStockDraft(raw: string | null): StockDraft {

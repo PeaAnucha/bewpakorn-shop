@@ -1,10 +1,12 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { DndContext, DragOverlay, closestCenter } from '@dnd-kit/core';
+import { DndContext, closestCenter } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { addCatalogItems, deleteCatalogItems, errMsg, reorderCatalogItems, saveCatalogItem, seedCatalogFromProducts, useCatalog, useRefreshData, type CatalogItemInput } from '../lib/data';
 import type { CatalogItem, MapRow } from '../lib/types';
-import { EdgeButtons, SortableItem, screenReaderTexts, useReorder } from './reorder';
-import { Field, Modal, Thumb, useConfirm, useToast } from './ui';
+import { DragLayer, EdgeButtons, SortableItem, screenReaderTexts, useReorder } from './reorder';
+import { ErrorBox, Field, Modal, Spinner, Thumb, useConfirm, useToast } from './ui';
+
+const norm = (s: string) => s.trim().toLowerCase();
 
 function CatalogForm({ mapId, item, onClose }: { mapId: string; item: CatalogItem | null; onClose: () => void }) {
   const toast = useToast();
@@ -41,22 +43,26 @@ function CatalogForm({ mapId, item, onClose }: { mapId: string; item: CatalogIte
   );
 }
 
-function BulkCatalogForm({ mapId, onClose }: { mapId: string; onClose: () => void }) {
+function BulkCatalogForm({ mapId, existing, onClose }: { mapId: string; existing: CatalogItem[]; onClose: () => void }) {
   const toast = useToast();
   const refresh = useRefreshData();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
 
   // แต่ละบรรทัด: ชื่อ, รายละเอียด, URL รูป (ไม่บังคับ)
-  const items = useMemo<CatalogItemInput[]>(() => {
+  const { items, dup } = useMemo(() => {
+    const seen = new Set(existing.map((c) => norm(c.name)));
     const out: CatalogItemInput[] = [];
+    let skipped = 0;
     for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
-      const [name = '', description = '', thumbnail = ''] = line.split(',').map((s) => s.trim());
+      const [name = '', description = '', ...rest] = line.split(',').map((s) => s.trim());
       if (!name) continue;
-      out.push({ mapId, name, description, thumbnail });
+      if (seen.has(norm(name))) { skipped++; continue; }
+      seen.add(norm(name));
+      out.push({ mapId, name, description, thumbnail: rest.join(',') }); // URL รูปมีเครื่องหมายจุลภาคได้
     }
-    return out;
-  }, [text, mapId]);
+    return { items: out, dup: skipped };
+  }, [text, mapId, existing]);
 
   async function submit() {
     if (!items.length) { toast('ไม่มีรายการที่เพิ่มได้', 'error'); return; }
@@ -75,7 +81,7 @@ function BulkCatalogForm({ mapId, onClose }: { mapId: string; onClose: () => voi
       <Field label="รายการ (1 บรรทัด = 1 สินค้า)" hint="รูปแบบ: ชื่อสินค้า, รายละเอียด, URL รูป (รายละเอียดและรูปไม่บังคับ)">
         <textarea className="inp min-h-[160px] font-mono text-sm" value={text} onChange={(e) => setText(e.target.value)} placeholder={'ดาบไฟ, ดาบระดับหายาก\nโล่เหล็ก'} />
       </Field>
-      <p className="text-sm text-mute">จะเพิ่ม <b className="text-accent">{items.length}</b> รายการ</p>
+      <p className="text-sm text-mute">จะเพิ่ม <b className="text-accent">{items.length}</b> รายการ{dup > 0 && <span className="text-warn"> · ข้าม {dup} ชื่อที่ซ้ำ</span>}</p>
     </Modal>
   );
 }
@@ -92,8 +98,8 @@ function Row({ item, index, handle, edge, onEdit, onDelete }: {
         <div className="truncate font-semibold text-sm">{item.name}</div>
         {item.description && <div className="truncate text-xs text-mute">{item.description}</div>}
       </div>
-      {onEdit && <button type="button" className="btn btn-g !px-2 !py-1 text-xs" onClick={onEdit}>✏️</button>}
-      {onDelete && <button type="button" className="btn !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" onClick={onDelete}>🗑️</button>}
+      {onEdit && <button type="button" className="btn btn-g !px-2 !py-1 text-xs" title="แก้ไข" aria-label={`แก้ไข ${item.name}`} onClick={onEdit}>✏️</button>}
+      {onDelete && <button type="button" className="btn !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" title="ลบ" aria-label={`ลบ ${item.name}`} onClick={onDelete}>🗑️</button>}
       {edge}
     </div>
   );
@@ -152,7 +158,7 @@ export default function ProductCatalogManager({ map, canAdd, canEdit, canDel, on
     <Modal wide title={`📋 แคตตาล็อกสินค้ากลาง · ${map.icon ?? ''} ${map.name}`} onClose={onClose}
       footer={<button className="btn btn-g" onClick={onClose}>ปิด</button>}>
       <p className="mb-3 text-sm text-mute">
-        รายการสินค้าที่ทุกไอดีในแมพนี้มักขายเหมือนกัน ตั้งไว้ครั้งเดียว แล้วไปกด “ดึงจากแคตตาล็อก” ที่หน้า Shop IDs เพื่อสร้างสินค้าจริงให้ไอดีไหนก็ได้ (สต็อกเริ่มที่ 0 รอใส่เอง)
+        รายการสินค้าที่ทุกไอดีในแมพนี้มักขายเหมือนกัน ตั้งไว้ครั้งเดียว แล้วไปกด 📥 “ดึงจากแคตตาล็อก” ที่หน้าไอดีร้าน เพื่อสร้างสินค้าจริงให้ไอดีไหนก็ได้ (สต็อกเริ่มที่ 0 รอใส่เอง)
       </p>
       {canAdd && (
         <div className="mb-3 flex flex-wrap gap-2">
@@ -163,7 +169,7 @@ export default function ProductCatalogManager({ map, canAdd, canEdit, canDel, on
           </button>
         </div>
       )}
-      {!items.length ? (
+      {catalog.isLoading ? <Spinner /> : catalog.error ? <ErrorBox error={catalog.error} /> : !items.length ? (
         <div className="py-8 text-center text-mute"><div className="mb-2 text-3xl">📋</div><p>แมพนี้ยังไม่มีรายการในแคตตาล็อก</p></div>
       ) : (
         <DndContext sensors={r.sensors} collisionDetection={closestCenter} onDragStart={r.onDragStart} onDragEnd={r.onDragEnd}
@@ -180,18 +186,18 @@ export default function ProductCatalogManager({ map, canAdd, canEdit, canDel, on
               </SortableItem>
             ))}
           </SortableContext>
-          <DragOverlay>
+          <DragLayer>
             {active && (
               <div className="rotate-1 cursor-grabbing opacity-95 shadow-2xl shadow-black/60">
                 <Row item={active} index={r.list.findIndex((c) => c.id === active.id)} />
               </div>
             )}
-          </DragOverlay>
+          </DragLayer>
           {r.saving && <div className="sticky bottom-3 mx-auto mt-2 w-fit rounded-full border border-warn/40 bg-s2 px-4 py-1.5 text-xs font-semibold text-warn shadow-xl">⏳ กำลังบันทึกลำดับ…</div>}
         </DndContext>
       )}
       {editing && <CatalogForm mapId={map.id} item={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
-      {bulk && <BulkCatalogForm mapId={map.id} onClose={() => setBulk(false)} />}
+      {bulk && <BulkCatalogForm mapId={map.id} existing={items} onClose={() => setBulk(false)} />}
     </Modal>
   );
 }

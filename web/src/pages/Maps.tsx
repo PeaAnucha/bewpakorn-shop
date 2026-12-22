@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { DndContext, DragOverlay, closestCenter } from '@dnd-kit/core';
+import { DndContext, closestCenter } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useAuth } from '../auth/AuthProvider';
 import { deleteMaps, errMsg, reorderMaps, saveMap, useMaps, useProducts, useRefreshData } from '../lib/data';
 import type { MapRow } from '../lib/types';
 import { Empty, ErrorBox, Field, Modal, Spinner, useConfirm, useToast } from '../components/ui';
-import { screenReaderTexts, useReorder } from '../components/reorder';
+import { DragLayer, screenReaderTexts, useReorder } from '../components/reorder';
 
 function MapForm({ map, onClose }: { map: MapRow | null; onClose: () => void }) {
   const toast = useToast();
@@ -54,8 +54,8 @@ function MapCard({ map, index, canEdit, canDelete, onEdit, onDelete, handle }: C
       <span className="absolute left-2 top-2 rounded-md bg-s3 px-1.5 py-0.5 text-[0.65rem] font-bold text-faint">{index + 1}</span>
       {handle}
       <div className="absolute right-2 top-2 flex gap-1">
-        {canEdit && <button className="btn btn-g !px-2 !py-1 text-xs" onClick={onEdit}>✏️</button>}
-        {canDelete && <button className="btn !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" onClick={onDelete}>🗑️</button>}
+        {canEdit && <button className="btn btn-g !px-2 !py-1 text-xs" title="แก้ไข" aria-label={`แก้ไข ${map.name}`} onClick={onEdit}>✏️</button>}
+        {canDelete && <button className="btn !px-2 !py-1 text-xs bg-danger/15 text-danger hover:bg-danger/25" title="ลบ" aria-label={`ลบ ${map.name}`} onClick={onDelete}>🗑️</button>}
       </div>
       <div className="mt-5 text-4xl">{map.icon || '🗺️'}</div>
       <div className="mt-2 font-head text-base font-bold text-teal-200">{map.name}</div>
@@ -93,10 +93,10 @@ export default function MapsPage() {
   const confirmDialog = useConfirm();
   const refresh = useRefreshData();
   const maps = useMaps();
-  const products = useProducts();
   const [editing, setEditing] = useState<MapRow | 'new' | null>(null);
   const canEdit = can('maps', 'edit');
   const canDelete = can('maps', 'delete');
+  const products = useProducts(canDelete); // ใช้แค่บอกจำนวนสินค้าที่ได้รับผลตอนลบแมพ
 
   async function persist(ids: string[]) {
     try {
@@ -113,7 +113,7 @@ export default function MapsPage() {
 
   async function remove(m: MapRow) {
     const n = (products.data ?? []).filter((p) => p.mapId === m.id).length;
-    if (!await confirmDialog({ title: 'ลบแมพ', message: `ลบแมพ "${m.name}"?${n ? `\nสินค้า ${n} รายการในแมพนี้จะกลายเป็นไม่ระบุแมพ` : ''}`, confirmLabel: '🗑️ ลบ', danger: true })) return;
+    if (!await confirmDialog({ title: 'ลบแมพ', message: `ลบแมพ "${m.name}"?${n ? `\nสินค้า ${n} รายการในแมพนี้จะกลายเป็นไม่ระบุแมพ` : ''}\nแคตตาล็อกและสถานะแบนของแมพนี้จะถูกลบไปด้วย กู้คืนไม่ได้`, confirmLabel: '🗑️ ลบ', danger: true })) return;
     try { await deleteMaps([m.id]); await refresh('maps'); toast('ลบแมพสำเร็จ'); } catch (e) { toast(errMsg(e), 'error'); }
   }
 
@@ -128,7 +128,7 @@ export default function MapsPage() {
       </div>
       {canEdit && list.length > 1 && (
         <p className="mb-4 text-xs text-mute">
-          💡 ลากการ์ดเพื่อจัดลำดับ (บันทึกอัตโนมัติ) · บนมือถือให้กดค้างที่การ์ดแล้วลาก · ลำดับนี้ใช้กับตัวเลือกแมพทุกหน้า
+          💡 ลากที่ ⠿ ใต้การ์ดเพื่อจัดลำดับ (บันทึกอัตโนมัติ) · บนมือถือให้กดค้างที่ ⠿ แล้วลาก · ลำดับนี้ใช้กับตัวเลือกแมพทุกหน้า
           {saving && <span className="ml-2 font-semibold text-warn">⏳ กำลังบันทึกลำดับ…</span>}
         </p>
       )}
@@ -149,13 +149,13 @@ export default function MapsPage() {
               ))}
             </div>
           </SortableContext>
-          <DragOverlay>
+          <DragLayer>
             {activeMap && (
               <div className="rotate-2 cursor-grabbing opacity-95 shadow-2xl shadow-black/60">
                 <MapCard map={activeMap} index={list.findIndex((m) => m.id === activeMap.id)} canEdit={false} canDelete={false} />
               </div>
             )}
-          </DragOverlay>
+          </DragLayer>
         </DndContext>
       )}
       {editing && <MapForm map={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
