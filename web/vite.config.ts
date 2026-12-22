@@ -12,6 +12,8 @@ const VENDOR_CHUNKS: [string, RegExp][] = [
 export default defineConfig({
   plugins: [react()],
   build: {
+    // ห้ามกลับไปใช้ 'assets': รุ่นก่อนตั้งแคช 1 ปีไว้ที่ /assets/* บางเครื่องอาจจำไฟล์ผิดไว้ (ดู public/_headers)
+    assetsDir: 'static',
     rollupOptions: {
       output: {
         manualChunks(id) {

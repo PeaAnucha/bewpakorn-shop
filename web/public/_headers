@@ -4,6 +4,6 @@
   X-Frame-Options: SAMEORIGIN
   Referrer-Policy: strict-origin-when-cross-origin
 
-# ไฟล์ใน /assets มีรหัส hash ในชื่อไฟล์ (เปลี่ยนชื่อทุกครั้งที่เนื้อหาเปลี่ยน) จึงให้เบราว์เซอร์เก็บแคชได้ยาวโดยไม่ต้องถามเซิร์ฟเวอร์ซ้ำ
-/assets/*
-  Cache-Control: public, max-age=31536000, immutable
+# ห้ามตั้งแคชยาว (immutable) ให้ไฟล์โค้ด: ไฟล์ที่ไม่มีอยู่จะได้หน้า index.html กลับไปแทน (single-page-application)
+# ช่วงไม่กี่วินาทีหลัง deploy ไฟล์ใหม่ยังไปไม่ครบทุกเซิร์ฟเวอร์ เบราว์เซอร์จะจำ HTML แทน JS ไว้เป็นปีจนเปิดเว็บไม่ได้
+# ค่าเริ่มต้นของ Cloudflare (max-age=0, must-revalidate + ETag) ถามก่อนใช้แคชทุกครั้ง ไฟล์ไม่เปลี่ยนก็ไม่โหลดซ้ำ
