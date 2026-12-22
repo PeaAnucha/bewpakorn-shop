@@ -1,4 +1,5 @@
 import { calcBundle, ghostNameOf, isGhostItem } from './bundle.ts';
+import { mapKey } from './noMap.ts';
 import type { Ghost, Product } from './types.ts';
 
 type StockLocation = Pick<Product, 'mapId' | 'shopIdRef'>;
@@ -14,15 +15,17 @@ export function buildStockCountItems(
   ghostUsage: ReadonlyMap<string, Product[]>,
   bannedPairs: ReadonlySet<string>,
 ): StockCountItem[] {
+  // สินค้าที่ไม่มีแมพอยู่ใน "ไม่ระบุแมพ" จะได้เลือกนับและยืนยันทั้งกลุ่มได้เหมือนแมพอื่น
+  const at = (p: Product): StockLocation => ({ mapId: mapKey(p), shopIdRef: p.shopIdRef });
   const isAllowed = (p: Product) => !bannedPairs.has(`${p.shopIdRef}\u0000${p.mapId}`);
   const items: StockCountItem[] = products
     .filter((p) => p.status !== 'inactive' && !p.isBundle && isAllowed(p))
-    .map((p) => ({ key: `p:${p.id}`, locations: [p] }));
+    .map((p) => ({ key: `p:${p.id}`, locations: [at(p)] }));
   for (const ghost of ghosts) {
     const usage = ghostUsage.get(ghost.id) ?? [];
     const eligible = usage.filter(isAllowed);
     if (usage.length && !eligible.length) continue;
-    items.push({ key: `g:${ghost.id}`, locations: eligible });
+    items.push({ key: `g:${ghost.id}`, locations: eligible.map(at) });
   }
   return items;
 }
@@ -37,6 +40,20 @@ export function summarizeStockCount(items: StockCountItem[], countedIds: Readonl
     else pending.push(item);
   }
   return { counted, skipped, pending, total: items.length };
+}
+
+/** ความคืบหน้าแยกตามแมพหรือ Account (รายการที่อยู่หลายที่นับในทุกที่ ที่ละครั้ง) */
+export function countProgress(items: StockCountItem[], countedIds: ReadonlySet<string>, placeOf: (scope: StockLocation) => string | null) {
+  const out: Record<string, { done: number; total: number }> = {};
+  for (const item of items) {
+    for (const place of new Set(item.locations.map(placeOf))) {
+      if (place === null) continue;
+      const row = out[place] ??= { done: 0, total: 0 };
+      row.total++;
+      if (countedIds.has(item.key)) row.done++;
+    }
+  }
+  return out;
 }
 
 /** เหลือไม่เกินเท่านี้ถือว่าสต็อกต่ำ (ใช้ตรงกันทุกหน้า) */
@@ -159,5 +176,63 @@ export function parseStockDraft(raw: string | null): StockDraft {
     };
   } catch {
     return empty;
+  }
+}
+
+/** ผลนับ 1 รายการ: from = ยอดในระบบก่อนบันทึก, to = ยอดที่นับได้ */
+export type CountChange = { key: string; name: string; from: number; to: number };
+
+/**
+ * ยอดที่ต่างจากเดิมมากจนน่าจะพิมพ์ผิด (พิมพ์เลขเกินหรือขาดหนึ่งหลัก หรือลบช่องจนว่างแล้วกดบันทึก)
+ * ของที่เหลือน้อยและของที่เติมจาก 0 เปลี่ยนหลายเท่าได้ตามปกติ จึงไม่เตือน
+ */
+export function isUnusualCount(from: number, to: number) {
+  return (from > 0 && to >= from * 5 && to - from >= 100) || (from >= 100 && to * 5 <= from);
+}
+
+export const toCountPayload = (changes: CountChange[]) => {
+  const of = (prefix: string) => changes.filter((c) => c.key.startsWith(prefix)).map((c) => ({ id: c.key.slice(2), stock: c.to, expected_stock: c.from }));
+  return { products: of('p:'), ghosts: of('g:') };
+};
+
+/**
+ * ยืนยันที่เหลือทั้งกลุ่ม: รายการที่ยังไม่นับใช้ยอดเดิม รายการที่แก้ไว้ใช้ยอดที่แก้
+ * conflicts = แก้ไว้ แต่ยอดในระบบเปลี่ยนไปหลังจากนั้น ต้องตรวจเองทีละรายการ
+ */
+export function planBulkConfirm(targets: { key: string; name: string; stock: number }[], drafts: StockDraft['entries'], countedIds: ReadonlySet<string>) {
+  const changes: CountChange[] = [];
+  const conflicts: string[] = [];
+  for (const { key, name, stock } of targets) {
+    const draft = drafts[key];
+    const edited = !!draft && draft.stock !== stock;
+    if (edited && draft.expectedStock !== stock) conflicts.push(name);
+    else if (edited || !countedIds.has(key)) changes.push({ key, name, from: stock, to: edited ? draft.stock : stock });
+  }
+  return { changes, conflicts };
+}
+
+/** ครั้งล่าสุดที่ยังย้อนได้ คือยอดในระบบยังเท่ากับที่บันทึกไว้ครั้งนั้น */
+export function findUndo(stack: CountChange[][], stockOf: ReadonlyMap<string, number>) {
+  for (let i = stack.length - 1; i >= 0; i--) if (stack[i].every((c) => stockOf.get(c.key) === c.to)) return i;
+  return -1;
+}
+
+/** บันทึกผลนับของรอบนี้ในเครื่อง ใช้ทำสรุปท้ายรอบ: from = ยอดก่อนนับครั้งแรกในรอบ, to = ยอดล่าสุด */
+export type CountLog = { roundId: string | null; entries: Record<string, { from: number; to: number }> };
+
+export function addToCountLog(log: CountLog, roundId: string, changes: CountChange[]): CountLog {
+  const entries = log.roundId === roundId ? { ...log.entries } : {};
+  for (const c of changes) entries[c.key] = { from: entries[c.key]?.from ?? c.from, to: c.to };
+  return { roundId, entries };
+}
+
+export function parseCountLog(raw: string | null): CountLog {
+  const isStock = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
+  try {
+    const log = JSON.parse(raw ?? 'null') as CountLog | null;
+    if (!log || typeof log.roundId !== 'string' || !log.entries) return { roundId: null, entries: {} };
+    return { roundId: log.roundId, entries: Object.fromEntries(Object.entries(log.entries).filter(([key, e]) => /^[pg]:.+/.test(key) && e && isStock(e.from) && isStock(e.to))) };
+  } catch {
+    return { roundId: null, entries: {} };
   }
 }

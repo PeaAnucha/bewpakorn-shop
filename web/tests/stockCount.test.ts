@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  applyCountedStock, buildStockCountItems, findNextPendingAccount, findNextPendingMap, parseStockDraft,
-  planNextAfterCount, stockLevelMatches, summarizeStockCount, type StockCountItem,
+  addToCountLog, applyCountedStock, buildStockCountItems, countProgress, findNextPendingAccount, findNextPendingMap, findUndo, isUnusualCount,
+  parseCountLog, parseStockDraft, planBulkConfirm, planNextAfterCount, stockLevelMatches, summarizeStockCount, toCountPayload, type StockCountItem,
 } from '../src/lib/stockCount.ts';
+import { NO_MAP } from '../src/lib/noMap.ts';
 
 const P = (o: any) => ({ id: 'x', name: 'x', mapId: null, shopIdRef: null, stock: 0, description: null, status: 'active', thumbnail: null,
   isBundle: false, bundleItems: [], sortOrder: null, createdAt: '', updatedAt: 'old', ...o });
@@ -167,4 +168,56 @@ test('applyCountedStock never writes a count onto a bundle row', () => {
   const products = [P({ id: 'set', isBundle: true, stock: 2, bundleItems: [] })];
   const next = applyCountedStock(products, [], { products: [{ id: 'set', stock: 40 }], ghosts: [] }, 'new');
   assert.equal(next.products[0], products[0]);
+});
+
+test('products without a map are grouped under NO_MAP and are never skipped', () => {
+  const items = buildStockCountItems([P({ id: 'o', mapId: null, shopIdRef: 'a1' }), P({ id: 'p', mapId: 'm1' })], [], new Map(), new Set());
+  assert.deepEqual(items[0].locations, [{ mapId: NO_MAP, shopIdRef: 'a1' }]);
+  assert.deepEqual(summarizeStockCount(items, new Set(), new Set(['m1'])).pending.map((i) => i.key), ['p:o']);
+  assert.equal(findNextPendingMap([{ id: 'm1' }, { id: NO_MAP }], 'm1', items, new Set())?.id, NO_MAP, 'reached after the last real map');
+});
+
+test('countProgress counts an item once per place', () => {
+  const items = [item('p:1', ['m1', 'a1']), item('p:2', ['m1', 'a2']), item('g:1', ['m1', 'a1'], ['m1', 'a1'], ['m2', 'a1']), item('g:free')];
+  assert.deepEqual(countProgress(items, new Set(['p:1', 'g:1']), (l) => l.mapId), { m1: { done: 2, total: 3 }, m2: { done: 1, total: 1 } });
+  assert.deepEqual(countProgress(items, new Set(['p:1']), (l) => l.mapId === 'm1' ? l.shopIdRef : null), { a1: { done: 1, total: 2 }, a2: { done: 0, total: 1 } });
+});
+
+test('isUnusualCount flags typing mistakes but not normal movement', () => {
+  for (const [from, to] of [[3752, 37520], [3752, 375], [150, 0], [100, 20], [30, 300]]) assert.equal(isUnusualCount(from, to), true, `${from} -> ${to}`);
+  for (const [from, to] of [[4202, 3952], [2, 23], [0, 500], [0, 25], [17, 4], [14, 3], [99, 0], [5, 5], [0, 0]]) assert.equal(isUnusualCount(from, to), false, `${from} -> ${to}`);
+});
+
+test('planBulkConfirm keeps old values, uses drafts and leaves conflicts out', () => {
+  const targets = [
+    { key: 'p:same', name: 'same', stock: 4 }, { key: 'p:edited', name: 'edited', stock: 9 }, { key: 'g:conflict', name: 'conflict', stock: 7 },
+    { key: 'p:done', name: 'done', stock: 1 }, { key: 'p:recount', name: 'recount', stock: 3 }, { key: 'g:ghost', name: 'ghost', stock: 0 },
+  ];
+  const drafts = { 'p:edited': { stock: 8, expectedStock: 9 }, 'g:conflict': { stock: 2, expectedStock: 5 }, 'p:recount': { stock: 2, expectedStock: 3 }, 'p:elsewhere': { stock: 1, expectedStock: 0 } };
+  const { changes, conflicts } = planBulkConfirm(targets, drafts, new Set(['p:done', 'p:recount']));
+  assert.deepEqual(changes.map((c) => [c.key, c.from, c.to]), [['p:same', 4, 4], ['p:edited', 9, 8], ['p:recount', 3, 2], ['g:ghost', 0, 0]]);
+  assert.deepEqual(conflicts, ['conflict']);
+  assert.deepEqual(toCountPayload(changes), {
+    products: [{ id: 'same', stock: 4, expected_stock: 4 }, { id: 'edited', stock: 8, expected_stock: 9 }, { id: 'recount', stock: 2, expected_stock: 3 }],
+    ghosts: [{ id: 'ghost', stock: 0, expected_stock: 0 }],
+  });
+});
+
+test('findUndo returns the latest save whose values are still current', () => {
+  const c = (key: string, from: number, to: number) => ({ key, name: key, from, to });
+  const stack = [[c('p:1', 5, 4)], [c('p:2', 1, 2), c('p:3', 1, 3)]];
+  assert.equal(findUndo(stack, new Map([['p:1', 4], ['p:2', 2], ['p:3', 3]])), 1);
+  assert.equal(findUndo(stack, new Map([['p:1', 4], ['p:2', 2], ['p:3', 9]])), 0, 'changed elsewhere: skip it');
+  assert.equal(findUndo(stack, new Map()), -1);
+});
+
+test('count log keeps the first value of the round and starts over in a new round', () => {
+  const c = (from: number, to: number) => [{ key: 'p:1', name: 'x', from, to }];
+  let log = addToCountLog(parseCountLog(null), 'r1', c(5, 3));
+  log = addToCountLog(log, 'r1', c(3, 4));
+  assert.deepEqual(log, { roundId: 'r1', entries: { 'p:1': { from: 5, to: 4 } } });
+  assert.deepEqual(parseCountLog(JSON.stringify(log)), log);
+  assert.deepEqual(addToCountLog(log, 'r2', c(4, 4)), { roundId: 'r2', entries: { 'p:1': { from: 4, to: 4 } } });
+  assert.deepEqual(parseCountLog('{"roundId":"r","entries":{"p:1":{"from":-1,"to":2},"x":{"from":1,"to":1}}}'), { roundId: 'r', entries: {} });
+  assert.deepEqual(parseCountLog('oops'), { roundId: null, entries: {} });
 });

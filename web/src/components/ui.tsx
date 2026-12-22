@@ -1,7 +1,6 @@
 import { Component, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { errMsg } from '../lib/data';
-import { NO_MAP } from '../lib/products';
 import type { MapRow } from '../lib/types';
 
 // ───────── Toast ─────────
@@ -105,6 +104,8 @@ export interface ConfirmOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   danger?: boolean;
+  /** ให้ปุ่มยกเลิกได้โฟกัสแทน ใช้เมื่อกล่องเด้งจากการกด Enter ในช่องกรอก กด Enter ค้างจะได้ไม่ยืนยันเอง */
+  focusCancel?: boolean;
 }
 type PendingConfirm = ConfirmOptions & { id: number };
 const ConfirmCtx = createContext<(options: ConfirmOptions) => Promise<boolean>>(async () => false);
@@ -131,8 +132,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       {children}
       {pending && (
         <Modal key={pending.id} title={pending.title ?? 'ยืนยันการทำรายการ'} onClose={cancel} footer={<>
-          <button type="button" className="btn btn-g" onClick={cancel}>{pending.cancelLabel ?? 'ยกเลิก'}</button>
-          <button type="button" autoFocus className={`btn ${pending.danger ? 'bg-danger text-white hover:bg-danger/85' : 'btn-p'}`} onClick={() => settle(true)}>{pending.confirmLabel ?? 'ยืนยัน'}</button>
+          <button type="button" autoFocus={pending.focusCancel} className="btn btn-g" onClick={cancel}>{pending.cancelLabel ?? 'ยกเลิก'}</button>
+          <button type="button" autoFocus={!pending.focusCancel} className={`btn ${pending.danger ? 'bg-danger text-white hover:bg-danger/85' : 'btn-p'}`} onClick={() => settle(true)}>{pending.confirmLabel ?? 'ยืนยัน'}</button>
         </>}>
           <p className="whitespace-pre-line break-words text-sm text-ink">{pending.message}</p>
         </Modal>
@@ -212,10 +213,9 @@ export const Chip = ({ children, tone = 'default', className = '' }: { children:
  * แถบเลือกแมพ (ชิป) พร้อมจำนวน: ปกติแสดงแถวเดียว ถ้าชิปเกินแถวจะมีปุ่ม "ดูทั้งหมด" กางทุกอันออกมา
  * (ไม่ใช้การเลื่อนแนวนอนที่ซ่อนแถบเลื่อน เพราะเมาส์เลื่อนไม่ได้)
  */
-export function MapChips({ maps, counts, total, noMapCount = 0, selected, onSelect }: {
-  maps: MapRow[]; counts: Record<string, number>; total: number; noMapCount?: number; selected: string; onSelect: (id: string) => void;
+export function MapChips({ maps, counts, total, selected, onSelect }: {
+  maps: MapRow[]; counts: Record<string, string | number>; total: string | number; selected: string; onSelect: (id: string) => void;
 }) {
-  const showNoMap = noMapCount > 0 || selected === NO_MAP;
   const [expanded, setExpanded] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const [rowH, setRowH] = useState(36);
@@ -234,7 +234,7 @@ export function MapChips({ maps, counts, total, noMapCount = 0, selected, onSele
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [maps.length, total, showNoMap]);
+  }, [maps.length, total]);
 
   // แถวเดียวตอนย่อ: เลื่อนไปแถวที่มีแมพที่เลือกอยู่ ไม่งั้นจะไม่รู้ว่าเลือกแมพไหน (เช่นตอนนับสต็อกแล้วระบบพาไปแมพถัดไป)
   useLayoutEffect(() => {
@@ -245,7 +245,7 @@ export function MapChips({ maps, counts, total, noMapCount = 0, selected, onSele
 
   const cls = (on: boolean) =>
     `cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-semibold transition duration-200 ${on ? 'bg-accent text-black' : 'bg-teal-400/10 text-teal-200 ring-1 ring-teal-300/20 hover:bg-teal-400/20'}`;
-  const count = (n: number, on: boolean) => <span className={`ml-1 text-xs ${on ? 'opacity-70' : 'text-mute'}`}>{n}</span>;
+  const count = (n: string | number, on: boolean) => <span className={`ml-1 text-xs ${on ? 'opacity-70' : 'text-mute'}`}>{n}</span>;
   return (
     <div className="flex items-start gap-2">
       <div ref={ref} className="flex min-w-0 flex-1 flex-wrap gap-2 overflow-hidden" style={expanded ? undefined : { maxHeight: rowH }}>
@@ -255,11 +255,10 @@ export function MapChips({ maps, counts, total, noMapCount = 0, selected, onSele
             {m.icon} {m.name}{count(counts[m.id] ?? 0, selected === m.id)}
           </button>
         ))}
-        {showNoMap && <button type="button" aria-pressed={selected === NO_MAP} className={cls(selected === NO_MAP)} onClick={() => onSelect(NO_MAP)}>❔ ไม่ระบุแมพ{count(noMapCount, selected === NO_MAP)}</button>}
       </div>
       {(overflow || expanded) && (
         <button className="btn btn-g btn-sm shrink-0 !normal-case" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
-          {expanded ? 'ย่อ ▴' : `ดูทั้งหมด (${maps.length + (showNoMap ? 2 : 1)}) ▾`}
+          {expanded ? 'ย่อ ▴' : `ดูทั้งหมด (${maps.length + 1}) ▾`}
         </button>
       )}
     </div>

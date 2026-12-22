@@ -1,22 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthProvider';
 import { Chip, Empty, ErrorBox, MapChips, Spinner, Thumb, useConfirm, useToast } from '../components/ui';
-import { applyStockCountRound, errMsg, setShopIdMapBan, stockCountRoundKey, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useStockCountShopIds, useStockCountRound, type StockCountAction, type StockCountEntry } from '../lib/data';
+import StockCountSummary, { type SummaryRow } from '../components/StockCountSummary';
+import { applyStockCountRound, errMsg, setShopIdMapBan, stockCountRoundKey, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useStockCountShopIds, useStockCountRound, type StockCountAction } from '../lib/data';
 import { fmtNum } from '../lib/format';
+import { mapKey, NO_MAP, NO_MAP_ROW } from '../lib/noMap';
 import { mapCtx, sortProducts, type SortKey } from '../lib/products';
-import { LOW_STOCK as LOW, applyCountedStock, buildStockCountItems, findNextPendingAccount, findNextPendingMap, isSkippedStockItem, parseStockDraft, planNextAfterCount, stockLevelMatches, summarizeStockCount, type StockDraft, type StockLevelFilter } from '../lib/stockCount';
+import { LOW_STOCK as LOW, addToCountLog, applyCountedStock, buildStockCountItems, countProgress, findNextPendingAccount, findNextPendingMap, findUndo, isSkippedStockItem, isUnusualCount, parseCountLog, parseStockDraft, planBulkConfirm, planNextAfterCount, stockLevelMatches, summarizeStockCount, toCountPayload, type CountChange, type StockDraft, type StockLevelFilter } from '../lib/stockCount';
 import type { Ghost, MapRow, Product, StockCountRound } from '../lib/types';
 
 type TypeF = '' | 'normal' | 'bundle' | 'ghost';
 type StockF = StockLevelFilter;
 type CountF = 'all' | 'pending' | 'counted';
+type View = 'card' | 'list';
 interface StockFilters {
   q: string; mapF: string; acctF: string; typeF: TypeF; stockF: StockF;
-  productCountF: CountF; ghostCountF: CountF; sort: SortKey;
+  productCountF: CountF; ghostCountF: CountF; sort: SortKey; view: View;
 }
-const DEFAULT_FILTERS: StockFilters = { q: '', mapF: '', acctF: '', typeF: '', stockF: '', productCountF: 'pending', ghostCountF: 'pending', sort: 'custom' };
+const DEFAULT_FILTERS: StockFilters = { q: '', mapF: '', acctF: '', typeF: '', stockF: '', productCountF: 'pending', ghostCountF: 'pending', sort: 'custom', view: 'card' };
 /** ใช้ค่าที่บันทึกไว้เฉพาะเมื่ออยู่ในตัวเลือกที่ถูกต้อง ไม่งั้นใช้ค่าเริ่มต้น
  *  (เดิมเมื่อไม่มีค่าบันทึก typeF กลายเป็น undefined แล้วรายการ Ghost หายทั้งหมด) */
 function pickOption<T extends string>(value: unknown, options: readonly T[], fallback: T): T {
@@ -34,12 +37,17 @@ function loadStockFilters(username: string): StockFilters {
       productCountF: pickOption(saved.productCountF, ['all', 'pending', 'counted'], DEFAULT_FILTERS.productCountF),
       ghostCountF: pickOption(saved.ghostCountF, ['all', 'pending', 'counted'], DEFAULT_FILTERS.ghostCountF),
       sort: pickOption(saved.sort, ['custom', 'name', 'stock-asc', 'stock-desc', 'map'], DEFAULT_FILTERS.sort),
+      view: pickOption(saved.view, ['card', 'list'], DEFAULT_FILTERS.view),
     };
   } catch { return DEFAULT_FILTERS; }
 }
 const EMPTY_ENTRIES: StockDraft['entries'] = {};
 const GHOST_PREFIX = '__ghost__:';
 const ghostKey = (name: string) => name.trim().toLocaleLowerCase();
+const cardId = (key: string) => `stock-card-${key.slice(0, 1)}-${key.slice(2)}`;
+const progressLabel = (p?: { done: number; total: number }) => !p ? '0' : p.done >= p.total ? `✓ ${fmtNum(p.total)}` : `${fmtNum(p.done)}/${fmtNum(p.total)}`;
+const changeText = (c: CountChange) => `${c.name}: ${fmtNum(c.from)} → ${fmtNum(c.to)}`;
+const listText = (lines: string[], max = 5) => `${lines.slice(0, max).map((line) => `• ${line}`).join('\n')}${lines.length > max ? `\nและอีก ${lines.length - max} รายการ` : ''}`;
 
 function CopyTextButton({ text, label }: { text: string; label: string }) {
   const toast = useToast();
@@ -79,7 +87,7 @@ function CountRow({ orig, cur, onChange, onSaveNext, saving, locked, counted, ed
     <>
       <div className="mt-2 flex items-center justify-between text-xs text-faint">
         <span className="font-semibold text-sky-300">เดิม <b className="font-head text-sm font-bold text-sky-200">{fmtNum(orig)}</b></span>
-        {dirty && <span className={`font-head text-sm font-bold ${diff > 0 ? 'text-green' : 'text-danger'}`}>{diff > 0 ? '+' : ''}{fmtNum(diff)}</span>}
+        {dirty && <span className={`font-head text-sm font-bold ${diff > 0 ? 'text-green' : 'text-danger'}`}>{isUnusualCount(orig, cur) && '⚠️ '}{diff > 0 ? '+' : ''}{fmtNum(diff)}</span>}
       </div>
       <div className="mt-1.5 flex items-center gap-2">
         <button className={step} aria-label="-1" disabled={!editable || locked} onClick={() => onChange(Math.max(0, cur - 1))}>−</button>
@@ -93,6 +101,36 @@ function CountRow({ orig, cur, onChange, onSaveNext, saving, locked, counted, ed
   );
 }
 
+/** แถวเดียวสำหรับโหมดรายการย่อ: พิมพ์ยอดแล้วกด Enter ไปตัวถัดไป (มือถือซ่อนปุ่ม − + เพื่อให้เห็นชื่อ) */
+function CountListRow({ id, icon, name, meta, orig, cur, countable = true, saving, locked, counted, editable, onChange, onSaveNext }: {
+  id: string; icon: ReactNode; name: string; meta: ReactNode; orig: number; cur: number; countable?: boolean; saving: boolean; locked: boolean; counted: boolean; editable: boolean; onChange: (n: number) => void; onSaveNext: () => void;
+}) {
+  const dirty = cur !== orig;
+  const diff = cur - orig;
+  const step = 'hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#242424] text-white transition hover:bg-[#333333] active:scale-95 sm:flex';
+  return (
+    <div id={id} className={`flex items-center gap-2 px-2.5 py-1.5 sm:gap-3 sm:px-3 ${dirty ? 'bg-warn/10' : ''}`}>
+      {icon}
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1"><span className="min-w-0 break-words text-sm font-semibold leading-snug text-white">{name}</span><CopyTextButton text={name} label="ชื่อ" /></div>
+        <div className="flex flex-wrap items-center gap-x-2 text-xs text-mute">
+          {countable && <span className="text-sky-300">เดิม <b className="tabular-nums text-sky-200">{fmtNum(orig)}</b></span>}
+          {dirty && <b className={`tabular-nums ${diff > 0 ? 'text-green' : 'text-danger'}`}>{isUnusualCount(orig, cur) && '⚠️ '}{diff > 0 ? '+' : ''}{fmtNum(diff)}</b>}
+          {meta}
+        </div>
+      </div>
+      {!countable ? <span className="shrink-0 text-xs text-mute"><b className="font-head text-base text-accent">{fmtNum(orig)}</b> ชุด</span> : <>
+        <button type="button" className={step} aria-label={`ลด ${name}`} disabled={!editable || locked} onClick={() => onChange(Math.max(0, cur - 1))}>−</button>
+        <div className="flex w-[4.75rem] shrink-0 sm:w-28"><CountInput value={cur} onChange={onChange} onEnter={onSaveNext} canSubmit={!locked && !(counted && !dirty)} dirty={dirty} disabled={!editable || locked} /></div>
+        <button type="button" className={step} aria-label={`เพิ่ม ${name}`} disabled={!editable || locked} onClick={() => onChange(cur + 1)}>+</button>
+        {editable ? <button type="button" className={`btn btn-sm w-11 shrink-0 !px-0 ${counted && !dirty ? 'btn-g' : 'btn-p'}`} disabled={locked || (counted && !dirty)} onClick={onSaveNext}
+          title={counted && !dirty ? 'นับแล้ว' : 'บันทึกและไปชิ้นถัดไป'} aria-label={counted && !dirty ? `${name} นับแล้ว` : `บันทึก ${name} และไปชิ้นถัดไป`}>{saving ? '⏳' : dirty ? '💾' : '✓'}</button>
+          : counted && <span className="shrink-0 text-xs text-green">✓</span>}
+      </>}
+    </div>
+  );
+}
+
 interface ProductCardProps {
   p: Product; maps: MapRow[]; shops: { id: string; shopId: string }[]; cur: number;
   saving: boolean; locked: boolean; counted: boolean; editable: boolean; onChange: (n: number) => void; onSaveNext: () => void;
@@ -102,7 +140,7 @@ function ProductCard({ p, maps, shops, cur, saving, locked, counted, editable, o
   const shop = shops.find((s) => s.id === p.shopIdRef);
   const dirty = cur !== p.stock;
   return (
-    <div id={`stock-card-p-${p.id}`} className={`flex h-full flex-col rounded-lg border bg-[#191919]/95 p-3 transition ${dirty ? 'border-warn/60' : 'border-[#303030]'}`}>
+    <div id={cardId(`p:${p.id}`)} className={`flex h-full flex-col rounded-lg border bg-[#191919]/95 p-3 transition ${dirty ? 'border-warn/60' : 'border-[#303030]'}`}>
       <div className="flex gap-3">
         <Thumb src={p.thumbnail} className="h-14 w-14 sm:h-16 sm:w-16" />
         <div className="min-w-0 flex-1">
@@ -132,7 +170,7 @@ interface GhostCardProps {
 function GhostCard({ g, cur, saving, locked, counted, editable, onChange, onSaveNext, usedIn, maps }: GhostCardProps) {
   const dirty = cur !== g.stock;
   return (
-    <div id={`stock-card-g-${g.id}`} className={`flex h-full flex-col rounded-lg border bg-[#191919]/95 p-3 ${dirty ? 'border-warn/60' : 'border-orange/30'}`}>
+    <div id={cardId(`g:${g.id}`)} className={`flex h-full flex-col rounded-lg border bg-[#191919]/95 p-3 ${dirty ? 'border-warn/60' : 'border-orange/30'}`}>
       <div className="flex gap-3">
         <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-s3 text-3xl sm:h-16 sm:w-16">👻</div>
         <div className="min-w-0 flex-1">
@@ -161,6 +199,7 @@ export default function StockCountPage() {
   const profileId = profile?.id ?? '';
   const filterStorageKey = `stockcount-filters:${profile?.username ?? 'default'}`;
   const draftStorageKey = `stockcount-draft:${profileId}`;
+  const logStorageKey = `stockcount-log:${profileId}`;
   const queryClient = useQueryClient();
   const toast = useToast();
   const confirmDialog = useConfirm();
@@ -173,7 +212,7 @@ export default function StockCountPage() {
   const round = useStockCountRound(profileId);
 
   const [filters, setFilters] = useState<StockFilters>(() => loadStockFilters(profile?.username ?? 'default'));
-  const { q, mapF, acctF, typeF, stockF, productCountF, ghostCountF, sort } = filters;
+  const { q, mapF, acctF, typeF, stockF, productCountF, ghostCountF, sort, view } = filters;
   const updateFilters = (patch: Partial<StockFilters>) => setFilters((current) => ({ ...current, ...patch }));
   const countedIds = useMemo(() => new Set(round.data?.countedIds), [round.data?.countedIds]);
   const skippedMapIds = useMemo(() => new Set(round.data?.skippedMapIds), [round.data?.skippedMapIds]);
@@ -191,7 +230,20 @@ export default function StockCountPage() {
   const busy = useRef(false);
   const [banSaving, setBanSaving] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
-  const mapNavigationPending = useRef(false);
+  const [countLog, setCountLog] = useState(() => {
+    try { return parseCountLog(localStorage.getItem(logStorageKey)); }
+    catch { return parseCountLog(null); }
+  });
+  const [undoStack, setUndoStack] = useState<CountChange[][]>([]);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  // หลังเปลี่ยนตัวกรอง ให้เลื่อนไปรายการนี้ ('first' = ตัวแรกที่รอนับ)
+  // เป็น state เพื่อให้มีผลพร้อมตัวกรองใหม่ (เดิมเป็น ref จึงถูกใช้ไปกับรายการของแมพเก่า แล้วช่องแรกของแมพใหม่ไม่ถูกโฟกัส)
+  const [navigation, setNavigation] = useState<{ to: string } | null>(null);
+  const navigateTo = (to: string) => setNavigation({ to });
+
+  useEffect(() => {
+    try { localStorage.setItem(logStorageKey, JSON.stringify(countLog)); } catch { /* สรุปรอบยังใช้ได้จนกว่าจะปิดหน้า */ }
+  }, [logStorageKey, countLog]);
 
   useEffect(() => {
     try { localStorage.setItem(filterStorageKey, JSON.stringify(filters)); } catch { /* Keep filters active if browser storage is unavailable. */ }
@@ -199,6 +251,7 @@ export default function StockCountPage() {
 
   const mapList = maps.data ?? [];
   const shopList = shops.data ?? [];
+  const atPlace = (p: Product) => (!mapF || mapKey(p) === mapF) && (!acctF || p.shopIdRef === acctF);
   const bannedPairs = useMemo(() => new Set((shopIdMapBans.data ?? []).map((ban) => `${ban.shopIdId}\u0000${ban.mapId}`)), [shopIdMapBans.data]);
   const isProductBanned = (product: Product) => !!product.shopIdRef && !!product.mapId && bannedPairs.has(`${product.shopIdRef}\u0000${product.mapId}`);
   const ghostUsage = useMemo(() => {
@@ -247,28 +300,17 @@ export default function StockCountPage() {
     return () => window.removeEventListener('beforeunload', h);
   }, [dirtyCount, draftStored, saving]);
 
+  // เพิ่มแมพ "ไม่ระบุแมพ" ต่อท้ายเมื่อมีสินค้าที่แมพถูกลบไปแล้ว จะได้ไม่ค้างอยู่ในรอบโดยหาไม่เจอ
+  const countMaps = useMemo(() => (products.data ?? []).some((p) => p.status !== 'inactive' && !p.mapId) ? [...(maps.data ?? []), NO_MAP_ROW] : maps.data ?? [], [maps.data, products.data]);
   const acctOptions = useMemo(() => {
-    const used = new Set((products.data ?? []).filter((p) => !mapF || p.mapId === mapF).map((p) => p.shopIdRef).filter(Boolean));
+    const used = new Set((products.data ?? []).filter((p) => !mapF || mapKey(p) === mapF).map((p) => p.shopIdRef).filter(Boolean));
     return shopList.filter((s) => used.has(s.id));
   }, [products.data, shopList, mapF]);
-  const mapCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const p of products.data ?? []) if (p.status !== 'inactive' && p.mapId) counts[p.mapId] = (counts[p.mapId] ?? 0) + 1;
-    return counts;
-  }, [products.data]);
-  const acctCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of products.data ?? []) {
-      if (p.status === 'inactive' || (mapF && p.mapId !== mapF) || !p.shopIdRef) continue;
-      counts.set(p.shopIdRef, (counts.get(p.shopIdRef) ?? 0) + 1);
-    }
-    return counts;
-  }, [products.data, mapF]);
   useEffect(() => {
     if (maps.isLoading || products.isLoading || shops.isLoading) return;
-    if (mapF && !mapList.some((map) => map.id === mapF)) setFilters((current) => ({ ...current, mapF: '', acctF: '' }));
+    if (mapF && !countMaps.some((map) => map.id === mapF)) setFilters((current) => ({ ...current, mapF: '', acctF: '' }));
     else if (acctF && !acctOptions.some((shop) => shop.id === acctF)) setFilters((current) => ({ ...current, acctF: '' }));
-  }, [maps.isLoading, products.isLoading, shops.isLoading, mapList, mapF, acctF, acctOptions]);
+  }, [maps.isLoading, products.isLoading, shops.isLoading, countMaps, mapF, acctF, acctOptions]);
 
   const pList = useMemo(() => {
     if (typeF === 'ghost') return [];
@@ -276,8 +318,7 @@ export default function StockCountPage() {
     const list = (products.data ?? []).filter((p) => {
       if (p.status === 'inactive') return false;
       if (k && !p.name.toLowerCase().includes(k) && !(p.description ?? '').toLowerCase().includes(k)) return false;
-      if (mapF && p.mapId !== mapF) return false;
-      if (acctF && p.shopIdRef !== acctF) return false;
+      if (!atPlace(p)) return false;
       if (typeF === 'normal' && p.isBundle) return false;
       if (typeF === 'bundle' && !p.isBundle) return false;
       // กรองและเรียงด้วยยอดที่บันทึกแล้ว ไม่ใช่ยอดที่กำลังพิมพ์ ไม่งั้นการ์ดจะหายหรือย้ายที่ระหว่างพิมพ์
@@ -290,9 +331,8 @@ export default function StockCountPage() {
     if (typeF !== '' && typeF !== 'ghost') return [];
     const k = q.trim().toLocaleLowerCase();
     const list = (ghosts.data ?? []).filter((g) => {
-      const usedIn = (ghostUsage.get(g.id) ?? []).filter((p) => (!mapF || p.mapId === mapF) && (!acctF || p.shopIdRef === acctF));
-      if (mapF && !usedIn.some((p) => p.mapId === mapF)) return false;
-      if (acctF && !usedIn.some((p) => p.shopIdRef === acctF)) return false;
+      const usedIn = (ghostUsage.get(g.id) ?? []).filter(atPlace);
+      if ((mapF || acctF) && !usedIn.length) return false;
       if (k && !g.name.toLocaleLowerCase().includes(k) && !(g.note ?? '').toLocaleLowerCase().includes(k) && !usedIn.some((p) => p.name.toLocaleLowerCase().includes(k))) return false;
       return stockLevelMatches(g.stock, stockF);
     });
@@ -309,20 +349,26 @@ export default function StockCountPage() {
   const countGList = gList.filter((g) => {
     const usedIn = ghostUsage.get(g.id) ?? [];
     if (!usedIn.length) return true;
-    const matches = usedIn.filter((p) => (!mapF || p.mapId === mapF) && (!acctF || p.shopIdRef === acctF));
-    return matches.some((p) => (!p.mapId || !skippedMapIds.has(p.mapId)) && !isProductBanned(p));
+    return usedIn.filter(atPlace).some((p) => (!p.mapId || !skippedMapIds.has(p.mapId)) && !isProductBanned(p));
   });
   const skippedMaps = mapList.filter((m) => skippedMapIds.has(m.id));
 
   const stockItems = useMemo(() => buildStockCountItems(products.data ?? [], ghosts.data ?? [], ghostUsage, bannedPairs),
     [products.data, ghosts.data, ghostUsage, bannedPairs]);
   const summary = useMemo(() => summarizeStockCount(stockItems, countedIds, skippedMapIds), [stockItems, countedIds, skippedMapIds]);
+  const mapProgress = useMemo(() => countProgress(stockItems, countedIds, (scope) => scope.mapId), [stockItems, countedIds]);
+  const acctProgress = useMemo(() => countProgress(stockItems, countedIds, (scope) => scope.mapId === mapF ? scope.shopIdRef : null), [stockItems, countedIds, mapF]);
+  /** ชื่อและยอดล่าสุดในระบบของทุกรายการที่นับได้ */
+  const live = useMemo(() => new Map<string, { name: string; stock: number }>([
+    ...(products.data ?? []).map((p) => [`p:${p.id}`, p] as const),
+    ...(ghosts.data ?? []).map((g) => [`g:${g.id}`, g] as const),
+  ]), [products.data, ghosts.data]);
   function moveToMapForCounting(mapId: string) {
-    mapNavigationPending.current = true;
+    navigateTo('first');
     updateFilters({ mapF: mapId, acctF: '', q: '', typeF: '', stockF: '', productCountF: 'pending', ghostCountF: 'pending' });
   }
   function moveToAccountForCounting(mapId: string, accountId: string) {
-    mapNavigationPending.current = true;
+    navigateTo('first');
     updateFilters({ mapF: mapId, acctF: accountId, q: '', typeF: '', stockF: '', productCountF: 'pending', ghostCountF: 'pending' });
   }
 
@@ -382,7 +428,7 @@ export default function StockCountPage() {
     if (!result) return;
     const skipped = new Set(result.skippedMapIds);
     const { pending } = summarizeStockCount(stockItems, new Set(result.countedIds), skipped);
-    const nextMap = findNextPendingMap(mapList, mapF, pending, skipped);
+    const nextMap = findNextPendingMap(countMaps, mapF, pending, skipped);
     if (nextMap || pending.length) moveToMapForCounting(nextMap?.id ?? '');
     toast(nextMap ? `ข้ามแมพนี้แล้ว · ไป ${nextMap.icon} ${nextMap.name} (ทุก Account)` : 'ข้ามแมพนี้แล้ว', 'info');
   }
@@ -394,43 +440,100 @@ export default function StockCountPage() {
     }
   }
 
-  const draftChanges = useMemo(() => {
-    const draftProducts: StockCountEntry[] = [], draftGhosts: StockCountEntry[] = [];
-    const live = new Map<string, number>([
-      ...(products.data ?? []).map((p): [string, number] => [`p:${p.id}`, p.stock]),
-      ...(ghosts.data ?? []).map((g): [string, number] => [`g:${g.id}`, g.stock]),
-    ]);
-    let inc = 0, dec = 0;
-    for (const item of stockItems) {
-      const entry = draftEntries[item.key];
-      const current = live.get(item.key);
-      if (!entry || current === undefined || isSkippedStockItem(item, skippedMapIds)) continue;
-      if (entry.stock > current) inc++;
-      if (entry.stock < current) dec++;
-      const list = item.key.startsWith('p:') ? draftProducts : draftGhosts;
-      list.push({ id: item.key.slice(2), stock: entry.stock, expected_stock: entry.stock === current ? current : entry.expectedStock });
-    }
-    return { products: draftProducts, ghosts: draftGhosts, inc, dec, total: draftProducts.length + draftGhosts.length };
-  }, [draftEntries, products.data, ghosts.data, stockItems, skippedMapIds]);
-
-  function stockEntry(key: string, current: number): StockCountEntry {
+  /** รายการที่แก้ไว้: ยอดเดิมที่ส่งไปตรวจคือยอดที่เห็นตอนแก้ ถ้าเครื่องอื่นเปลี่ยนไปแล้วฐานข้อมูลจะไม่ยอมเขียนทับ */
+  function changeOf(key: string): CountChange | undefined {
+    const item = live.get(key);
+    if (!item) return;
     const entry = draftEntries[key];
-    return { id: key.slice(2), stock: entry?.stock ?? current, expected_stock: entry && entry.stock !== current ? entry.expectedStock : current };
+    const edited = entry && entry.stock !== item.stock;
+    return { key, name: item.name, from: edited ? entry.expectedStock : item.stock, to: edited ? entry.stock : item.stock };
+  }
+  const draftChanges = stockItems.filter((item) => draftEntries[item.key] && !isSkippedStockItem(item, skippedMapIds)).flatMap((item) => changeOf(item.key) ?? []);
+  const draftUp = draftChanges.filter((c) => c.to > live.get(c.key)!.stock).length;
+  const draftDown = draftChanges.filter((c) => c.to < live.get(c.key)!.stock).length;
+
+  /** บันทึกผลนับ แล้วจดลงสรุปรอบและรายการที่ย้อนกลับได้ */
+  async function commitCount(changes: CountChange[], key: string, undoable = true) {
+    const result = await commitRound({ action: 'count', ...toCountPayload(changes) }, key);
+    if (!result) return;
+    setCountLog((log) => addToCountLog(log, result.id, changes));
+    // ยืนยันทีละชิ้นย้อนกลับไปแก้ได้เสมอ ส่วนการยืนยันทั้งกลุ่มย้อนเฉพาะยอดที่เปลี่ยน
+    const undo = changes.length === 1 ? changes : changes.filter((c) => c.from !== c.to);
+    if (undoable && undo.length) setUndoStack((stack) => [...stack.slice(-19), undo]);
+    return result;
   }
 
-  function saveOne(key: string, current: number) {
-    const entry = stockEntry(key, current);
-    const product = key.startsWith('p:');
-    return commitRound({ action: 'count', products: product ? [entry] : [], ghosts: product ? [] : [entry] }, key);
-  }
+  const unusualText = (changes: CountChange[]) => {
+    const unusual = changes.filter((c) => isUnusualCount(c.from, c.to));
+    return unusual.length ? `\n\n⚠️ ต่างจากเดิมมาก ตรวจอีกครั้ง:\n${listText(unusual.map(changeText))}` : '';
+  };
 
   async function saveAll() {
-    if (!draftChanges.total || busy.current) return;
-    if (!await confirmDialog({ title: 'บันทึกทั้งหมด', message: `บันทึกรายการที่แก้ไว้จากทุกแมพและทุก Account ${draftChanges.total} รายการ?`, confirmLabel: `💾 บันทึก ${draftChanges.total} รายการ` })) return;
-    if (await commitRound({ action: 'count', products: draftChanges.products, ghosts: draftChanges.ghosts }, 'all')) {
-      toast(`บันทึกสำเร็จ ${draftChanges.total} รายการ ✅`);
-    }
+    if (!draftChanges.length || busy.current) return;
+    const unusual = unusualText(draftChanges);
+    if (!await confirmDialog({ title: 'บันทึกทั้งหมด', message: `บันทึกรายการที่แก้ไว้จากทุกแมพและทุก Account ${draftChanges.length} รายการ?${unusual}`, confirmLabel: `💾 บันทึก ${draftChanges.length} รายการ`, focusCancel: !!unusual })) return;
+    if (await commitCount(draftChanges, 'all')) toast(`บันทึกสำเร็จ ${draftChanges.length} รายการ ✅`);
   }
+
+  // ───── ยืนยันที่เหลือทั้งกลุ่ม: ต้องเลือกแมพหรือกรองก่อน กันกดทีเดียวทั้งร้านโดยไม่ตั้งใจ ─────
+  const canBulk = !!(mapF || q.trim() || stockF);
+  const bulk = planBulkConfirm([
+    ...countPList.filter((p) => !p.isBundle).map((p) => ({ key: `p:${p.id}`, name: p.name, stock: p.stock })),
+    ...countGList.map((g) => ({ key: `g:${g.id}`, name: g.name, stock: g.stock })),
+  ], draftEntries, countedIds);
+  async function confirmGroup() {
+    const { changes, conflicts } = bulk;
+    if (!changes.length || busy.current) return;
+    const map = countMaps.find((m) => m.id === mapF);
+    const scope = [map ? `${map.icon ?? ''} ${map.name}` : 'ทุกแมพ', acctF && `🔑 ${shopList.find((shop) => shop.id === acctF)?.shopId ?? acctF}`,
+      stockF && { low: `สต็อกต่ำ (≤${LOW})`, zero: 'สต็อกหมด (0)', ok: `สต็อกปกติ (>${LOW})` }[stockF], q.trim() && `ค้นหา “${q.trim()}”`,
+      typeF && (typeF === 'ghost' ? 'เฉพาะ Ghost' : 'เฉพาะสินค้า')].filter(Boolean).join(' · ');
+    const edited = changes.filter((c) => c.from !== c.to);
+    const same = changes.length - edited.length;
+    const unusual = unusualText(edited);
+    const message = [`${scope}\n`, same > 0 && `ยอดเท่าเดิม ${fmtNum(same)} รายการ`, edited.length > 0 && `ยอดที่แก้ไว้ ${fmtNum(edited.length)} รายการ:\n${listText(edited.map(changeText))}`,
+      conflicts.length > 0 && `\nไม่รวม ${conflicts.length} รายการที่ยอดในระบบเปลี่ยนหลังจากแก้ไว้ ต้องตรวจเอง:\n${listText(conflicts)}`].filter(Boolean).join('\n');
+    if (!await confirmDialog({ title: 'ยืนยันที่เหลือทั้งกลุ่ม', message: message + unusual, confirmLabel: `✅ ยืนยัน ${fmtNum(changes.length)} รายการ`, focusCancel: !!unusual })) return;
+    const result = await commitCount(changes, 'group');
+    if (!result) return;
+    toast(`ยืนยันแล้ว ${fmtNum(changes.length)} รายการ ✅`);
+    const { pending } = summarizeStockCount(stockItems, new Set(result.countedIds), new Set(result.skippedMapIds));
+    // ยืนยันเฉพาะส่วนที่กรองไว้ (เช่น ของหมด) แล้วกลับมาดูส่วนที่เหลือของแมพเดิม
+    if ((q || stockF || typeF) && pending.some((item) => !mapF || item.locations.some((scope) => scope.mapId === mapF && (!acctF || scope.shopIdRef === acctF)))) {
+      navigateTo('first');
+      updateFilters({ q: '', stockF: '', typeF: '', productCountF: 'pending', ghostCountF: 'pending' });
+    } else goNext(result, '');
+  }
+
+  // ───── ย้อนกลับ ─────
+  const undoIndex = findUndo(undoStack, new Map([...live].map(([key, item]) => [key, item.stock])));
+  const undoTarget = undoIndex >= 0 ? undoStack[undoIndex] : undefined;
+  async function undoLast() {
+    if (!undoTarget || busy.current) return;
+    const changed = undoTarget.filter((c) => c.from !== c.to);
+    if (undoTarget.length > 1 && !await confirmDialog({ title: 'ย้อนกลับ', message: `คืนยอดเดิม ${changed.length} รายการ?\n${listText(changed.map((c) => `${c.name}: ${fmtNum(c.to)} → ${fmtNum(c.from)}`))}`, confirmLabel: '↩️ คืนยอดเดิม' })) return;
+    if (changed.length && !await commitCount(changed.map((c) => ({ ...c, from: c.to, to: c.from })), 'undo', false)) return;
+    setUndoStack((stack) => stack.slice(0, undoIndex));
+    if (undoTarget.length > 1) { toast(`คืนยอดเดิมแล้ว ${changed.length} รายการ`, 'info'); return; }
+    const { key, name, from } = undoTarget[0];
+    toast(changed.length ? `คืนยอด ${name} เป็น ${fmtNum(from)} แล้ว · แก้ตัวเลขใหม่ได้เลย` : `กลับมาที่ ${name} · แก้ตัวเลขใหม่ได้เลย`, 'info');
+    const here = countPList.some((p) => `p:${p.id}` === key) || countGList.some((g) => `g:${g.id}` === key);
+    navigateTo(key);
+    updateFilters({
+      ...(here ? {} : { mapF: stockItems.find((item) => item.key === key)?.locations[0]?.mapId ?? '', acctF: '', q: '', stockF: '', typeF: '' }),
+      ...(key.startsWith('p:') ? { productCountF: 'all' } : { ghostCountF: 'all' }),
+    });
+  }
+
+  const roundLog = countLog.roundId === roundId ? countLog.entries : {};
+  const summaryRows = summaryOpen ? Object.entries(roundLog).flatMap(([key, { from, to }]): SummaryRow[] => {
+    const item = live.get(key);
+    if (!item || from === to) return [];
+    const product = key.startsWith('p:') ? products.data?.find((p) => `p:${p.id}` === key) : undefined;
+    const map = product && countMaps.find((m) => m.id === mapKey(product));
+    const shop = product && shopList.find((row) => row.id === product.shopIdRef);
+    return [{ key, name: item.name, from, to, place: product ? [map && `${map.icon ?? ''} ${map.name}`, shop && `🔑 ${shop.shopId}`].filter(Boolean).join(' · ') : '👻 Ghost' }];
+  }) : [];
   const selectedPairBanned = !!(mapF && acctF && bannedPairs.has(`${acctF}\u0000${mapF}`));
   useEffect(() => {
     if (!mapF || !acctF || !selectedPairBanned) return;
@@ -445,7 +548,7 @@ export default function StockCountPage() {
       toast('ข้าม Account ที่โดนแบนแล้ว · ยังมีรายการรอนับในแมพนี้', 'info');
       return;
     }
-    const nextMap = findNextPendingMap(mapList, mapF, summary.pending, skippedMapIds);
+    const nextMap = findNextPendingMap(countMaps, mapF, summary.pending, skippedMapIds);
     if (nextMap) {
       moveToMapForCounting(nextMap.id);
       toast(`ID ที่เหลือในแมพนี้โดนแบนหรือไม่มีรายการ · ไป ${nextMap.icon} ${nextMap.name} (ทุก Account)`, 'info');
@@ -479,14 +582,21 @@ export default function StockCountPage() {
     const draftWarning = dirtyCount ? ` และล้างฉบับร่าง ${dirtyCount} รายการ` : '';
     if (!await confirmDialog({ title: 'เริ่มรอบนับใหม่', message: `ระบบจะล้างสถานะนับแล้วและแมพที่ข้าม${draftWarning}\nยอดสต็อกที่บันทึกแล้วยังอยู่ครบ`, confirmLabel: '🔄 เริ่มรอบใหม่', danger: dirtyCount > 0 })) return;
     if (await commitRound({ action: 'reset' }, 'reset')) {
+      setUndoStack([]);
       updateFilters({ productCountF: 'pending', ghostCountF: 'pending' });
       toast('เริ่มรอบนับใหม่แล้ว', 'info');
     }
   }
 
-  async function confirmCountAndNext(key: string, current: number) {
-    const result = await saveOne(key, current);
-    if (!result) return;
+  async function confirmCountAndNext(key: string) {
+    const change = changeOf(key);
+    if (!change || busy.current) return;
+    if (isUnusualCount(change.from, change.to) && !await confirmDialog({ title: '⚠️ ยอดต่างจากเดิมมาก', message: `${changeText(change)}\n\nพิมพ์ถูกแล้วใช่ไหม?`, confirmLabel: '💾 ถูกแล้ว บันทึก', cancelLabel: 'กลับไปแก้', focusCancel: true })) return;
+    const result = await commitCount([change], key);
+    if (result) goNext(result, key);
+  }
+
+  function goNext(result: StockCountRound, key: string) {
     const completed = new Set(result.countedIds);
     const skipped = new Set(result.skippedMapIds);
     const { pending } = summarizeStockCount(stockItems, completed, skipped);
@@ -495,21 +605,17 @@ export default function StockCountPage() {
       ...countPList.filter((p) => !p.isBundle).map((p) => `p:${p.id}`),
       ...countGList.map((g) => `g:${g.id}`),
     ];
-    const step = planNextAfterCount({ sequence, currentKey: key, pending, skippedMaps: skipped, mapId: mapF, accountId: acctF, maps: mapList, accounts: shopList });
+    const step = planNextAfterCount({ sequence, currentKey: key, pending, skippedMaps: skipped, mapId: mapF, accountId: acctF, maps: countMaps, accounts: shopList });
     switch (step.kind) {
       case 'card': {
         if (step.key.startsWith('g:')) updateFilters({ ghostCountF: 'pending' });
         else updateFilters({ productCountF: 'pending' });
-        const domId = `stock-card-${step.key.slice(0, 1)}-${step.key.slice(2)}`;
-        window.requestAnimationFrame(() => {
-          const card = document.getElementById(domId);
-          card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          card?.querySelector<HTMLInputElement>('input[type=number]')?.focus({ preventScroll: true });
-        });
+        focusCard(step.key);
         return;
       }
       case 'done':
         updateFilters({ productCountF: 'counted', ghostCountF: 'counted' });
+        setSummaryOpen(true);
         toast(step.hasSkipped ? 'ไม่มีรายการรอนับแล้ว · ดูรายการที่ข้ามในสรุปรอบ' : 'นับครบทุกรายการแล้ว ✅');
         return;
       case 'account':
@@ -534,24 +640,28 @@ export default function StockCountPage() {
   const visiblePList = productCountF === 'all' || typeF === 'bundle' ? countPList : countPList.filter((p) => !p.isBundle && countedIds.has(`p:${p.id}`) === (productCountF === 'counted'));
   const visibleGList = ghostCountF === 'all' ? countGList : countGList.filter((g) => countedIds.has(`g:${g.id}`) === (ghostCountF === 'counted'));
 
-  useEffect(() => {
-    if (!mapNavigationPending.current) return;
-    const product = visiblePList.find((p) => !p.isBundle && !countedIds.has(`p:${p.id}`));
-    const ghost = visibleGList.find((g) => !countedIds.has(`g:${g.id}`));
-    const id = product ? `stock-card-p-${product.id}` : ghost ? `stock-card-g-${ghost.id}` : undefined;
-    mapNavigationPending.current = false;
-    if (!id) return;
+  function focusCard(key: string) {
     window.requestAnimationFrame(() => {
-      const card = document.getElementById(id);
+      const card = document.getElementById(cardId(key));
       card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       card?.querySelector<HTMLInputElement>('input[type=number]')?.focus({ preventScroll: true });
     });
-  }, [mapF, visiblePList, visibleGList, countedIds]);
+  }
+  useEffect(() => {
+    if (!navigation) return;
+    const product = visiblePList.find((p) => !p.isBundle && !countedIds.has(`p:${p.id}`));
+    const ghost = visibleGList.find((g) => !countedIds.has(`g:${g.id}`));
+    const key = navigation.to !== 'first' ? navigation.to : product ? `p:${product.id}` : ghost ? `g:${ghost.id}` : undefined;
+    if (key) focusCard(key);
+  }, [navigation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loading = maps.isLoading || shops.isLoading || products.isLoading || ghosts.isLoading || round.isLoading || shopIdMapBans.isLoading;
   const error = maps.error || shops.error || products.error || ghosts.error || round.error || shopIdMapBans.error;
   const locked = !!saving || banSaving;
   const sel = 'sel min-w-[130px] flex-1';
+  const bulkButton = canEditCount && canBulk && bulk.changes.length > 0
+    ? <button type="button" className="btn btn-p btn-sm" disabled={locked} onClick={() => void confirmGroup()}>{saving === 'group' ? '⏳ กำลังบันทึก…' : `✅ ยืนยันที่เหลือทั้งกลุ่ม (${fmtNum(bulk.changes.length)})`}</button>
+    : null;
   // จำนวนตัวกรองรองที่ต่างจากค่าเริ่มต้น แสดงบนปุ่มพับตัวกรองในมือถือ ไม่ให้ลืมว่ายังกรองอยู่
   const activeFilterCount = [q.trim() !== '', typeF !== '', stockF !== '', sort !== DEFAULT_FILTERS.sort,
     productCountF !== DEFAULT_FILTERS.productCountF, ghostCountF !== DEFAULT_FILTERS.ghostCountF].filter(Boolean).length;
@@ -565,11 +675,13 @@ export default function StockCountPage() {
           <div className="flex flex-wrap items-center gap-x-4 text-sm text-mute">
             <span><b className="text-white">{countPList.length + countGList.length}</b> รายการในตัวกรอง</span>
             {dirtyCount > 0 && <span className="text-warn">ฉบับร่าง {dirtyCount} รายการ</span>}
-            {draftChanges.total > 0 && <><span className="text-green">▲ {draftChanges.inc}</span><span className="text-danger">▼ {draftChanges.dec}</span></>}
+            {draftChanges.length > 0 && <><span className="text-green">▲ {draftUp}</span><span className="text-danger">▼ {draftDown}</span></>}
           </div>
-          <div className="ml-auto flex gap-2">
-            {canEditCount && <button className="btn btn-g btn-sm" onClick={() => void resetAll()} disabled={locked || !dirtyCount}>↩️ ล้างฉบับร่าง</button>}
-            {canEditCount && draftChanges.total > 0 && <button className="btn btn-p btn-sm" disabled={locked || !!error || loading} onClick={() => void saveAll()}>{saving === 'all' ? '⏳ กำลังบันทึก…' : `💾 บันทึกทั้งหมด (${draftChanges.total})`}</button>}
+          <div className="ml-auto flex flex-wrap justify-end gap-2">
+            {canEditCount && undoTarget && <button type="button" className="btn btn-g btn-sm max-w-[15rem]" disabled={locked || loading} onClick={() => void undoLast()}
+              title={undoTarget.length > 1 ? `คืนยอดเดิม ${undoTarget.length} รายการ` : changeText(undoTarget[0])}><span className="truncate">↩️ ย้อน{undoTarget.length > 1 ? ` ${undoTarget.length} รายการ` : `: ${undoTarget[0].name}`}</span></button>}
+            {canEditCount && <button className="btn btn-g btn-sm" onClick={() => void resetAll()} disabled={locked || !dirtyCount}>🧹 ล้างฉบับร่าง</button>}
+            {canEditCount && draftChanges.length > 0 && <button className="btn btn-p btn-sm" disabled={locked || !!error || loading} onClick={() => void saveAll()}>{saving === 'all' ? '⏳ กำลังบันทึก…' : `💾 บันทึกทั้งหมด (${draftChanges.length})`}</button>}
           </div>
         </div>
         {/* ความคืบหน้าทั้งรอบ: อยู่ในแถบบนที่ติดหน้าจอ เห็นตลอดโดยไม่กินพื้นที่การ์ด */}
@@ -595,22 +707,23 @@ export default function StockCountPage() {
           {!canEditCount ? 'สิทธิ์ดูอย่างเดียว · แก้ไขสถานะรอบนับไม่ได้' : roundSaveError ? `บันทึกรอบนับไม่สำเร็จ: ${roundSaveError}` : saving ? 'กำลังบันทึกรอบนับ…' : roundSavedAt ? `บันทึกรอบนับแล้ว · ${new Intl.DateTimeFormat('th-TH', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(roundSavedAt))}` : roundLoaded ? 'ยังไม่มีรายการที่บันทึกในรอบนี้' : 'กำลังโหลดรอบนับ…'}
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-2">
+          {(countedIds.size > 0 || skippedMapIds.size > 0) && <button type="button" className="btn btn-g btn-sm" disabled={loading || !!error} onClick={() => setSummaryOpen(true)}>📊 สรุปรอบ</button>}
           {can('history', 'view') && <Link to="/history" className="font-semibold text-sky-200 hover:text-white">🕘 ประวัติสต็อก →</Link>}
           {canEditCount && <button type="button" className="btn btn-g btn-sm" disabled={locked || !roundLoaded || (!countedIds.size && !skippedMapIds.size && !dirtyCount)} onClick={() => void startNewRound()}>🔄 เริ่มรอบนับใหม่</button>}
         </span>
         {canEditCount && dirtyCount > 0 && <p className={`m-0 w-full ${draftStored ? 'text-mute' : 'text-danger'}`}>
           {draftStored ? 'ฉบับร่างเก็บบนเบราว์เซอร์นี้ · ยอดสต็อกเปลี่ยนเมื่อกดยืนยัน' : 'เบราว์เซอร์เก็บฉบับร่างไม่ได้ · บันทึกก่อนออกจากหน้า'}
-          {draftChanges.total < dirtyCount && ` · ${dirtyCount - draftChanges.total} รายการอยู่นอกกลุ่มที่บันทึกได้ในรอบนี้`}
+          {draftChanges.length < dirtyCount && ` · ${dirtyCount - draftChanges.length} รายการอยู่นอกกลุ่มที่บันทึกได้ในรอบนี้`}
         </p>}
       </div>
       <section className="mb-2 rounded-lg border border-teal-300/20 bg-[#101b17]/75 p-3" aria-label="เลือกแมพ">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div><h2 className="m-0 text-sm font-bold text-white">🗺️ 1. เลือกแมพ</h2><p className="mb-0 mt-0.5 text-xs text-mute">เลือกแมพที่ต้องการนับ · เรียงตามลำดับงาน</p></div>
-          {canEditCount && mapF && <button type="button" disabled={locked || loading || !!error} className={`btn btn-sm ${skippedMapIds.has(mapF) ? 'btn-p' : 'border border-red-500 bg-red-600 text-white hover:bg-red-700'}`} onClick={() => skippedMapIds.has(mapF) ? void restoreMap(mapF) : void skipCurrentMap()}>
+          <div><h2 className="m-0 text-sm font-bold text-white">🗺️ 1. เลือกแมพ</h2><p className="mb-0 mt-0.5 text-xs text-mute">ตัวเลขคือ นับแล้ว/ทั้งหมด · ✓ = นับครบแล้ว</p></div>
+          {canEditCount && mapF && mapF !== NO_MAP && <button type="button" disabled={locked || loading || !!error} className={`btn btn-sm ${skippedMapIds.has(mapF) ? 'btn-p' : 'border border-red-500 bg-red-600 text-white hover:bg-red-700'}`} onClick={() => skippedMapIds.has(mapF) ? void restoreMap(mapF) : void skipCurrentMap()}>
             {saving === 'skip' || saving === 'restore' ? 'กำลังบันทึก…' : skippedMapIds.has(mapF) ? '↩️ นำแมพกลับมานับ' : '⏭ ข้ามแมพนี้'}
           </button>}
         </div>
-        <MapChips maps={mapList} counts={mapCounts} total={(products.data ?? []).filter((p) => p.status !== 'inactive').length} selected={mapF || 'all'} onSelect={(id) => updateFilters({ mapF: id === 'all' ? '' : id, acctF: '', productCountF: 'pending', ghostCountF: 'pending' })} />
+        <MapChips maps={countMaps} counts={Object.fromEntries(countMaps.map((m) => [m.id, skippedMapIds.has(m.id) ? '⏭ ข้าม' : progressLabel(mapProgress[m.id])]))} total={progressLabel({ done: summary.counted, total: summary.total })} selected={mapF || 'all'} onSelect={(id) => updateFilters({ mapF: id === 'all' ? '' : id, acctF: '', productCountF: 'pending', ghostCountF: 'pending' })} />
       </section>
       <section className="mb-3 rounded-lg border border-sky-300/20 bg-[#10171b]/75 p-3" aria-label="เลือก Account ID">
         <div className="mb-2"><h2 className="m-0 text-sm font-bold text-white">🔑 2. เลือก Account ID</h2><p className="mb-0 mt-0.5 text-xs text-mute">แสดงเฉพาะ Account ที่มีสินค้าในแมพที่เลือก</p></div>
@@ -618,15 +731,15 @@ export default function StockCountPage() {
         {!mapF && <span className="text-sm text-mute">เลือกแมพก่อน แล้ว Account ID ของแมพนั้นจะแสดงตรงนี้</span>}
         {mapF && <>
         <button type="button" onClick={() => updateFilters({ acctF: '', productCountF: 'pending', ghostCountF: 'pending' })} className={`cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-semibold transition duration-200 ${!acctF ? 'bg-accent text-black' : 'bg-teal-400/10 text-teal-200 ring-1 ring-teal-300/20 hover:bg-teal-400/20'}`}>
-          🔑 ทุก Account<span className={`ml-1 text-xs ${!acctF ? 'opacity-70' : 'text-mute'}`}>{fmtNum([...acctCounts.values()].reduce((sum, n) => sum + n, 0))}</span>
+          🔑 ทุก Account<span className={`ml-1 text-xs ${!acctF ? 'opacity-70' : 'text-mute'}`}>{progressLabel(mapProgress[mapF])}</span>
         </button>
         {acctOptions.map((s) => {
           const accountBanned = bannedPairs.has(`${s.id}\u0000${mapF}`);
-          return <button key={s.id} type="button" disabled={accountBanned} title={accountBanned ? 'โดนแบนในแมพนี้ · ระบบจะข้าม Account นี้' : undefined} onClick={() => { mapNavigationPending.current = true; updateFilters({ acctF: s.id, productCountF: 'pending', ghostCountF: 'pending' }); }} className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-semibold transition duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${acctF === s.id ? 'bg-accent text-black' : 'bg-teal-400/10 text-teal-200 ring-1 ring-teal-300/20 hover:bg-teal-400/20'}`}>
-          {bannedPairs.has(`${s.id}\u0000${mapF}`) ? '🚫 ' : '🔑 '}{s.shopId}<span className={`ml-1 text-xs ${acctF === s.id ? 'opacity-70' : 'text-mute'}`}>{fmtNum(acctCounts.get(s.id) ?? 0)}</span>
+          return <button key={s.id} type="button" disabled={accountBanned} title={accountBanned ? 'โดนแบนในแมพนี้ · ระบบจะข้าม Account นี้' : undefined} onClick={() => { navigateTo('first'); updateFilters({ acctF: s.id, productCountF: 'pending', ghostCountF: 'pending' }); }} className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-semibold transition duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${acctF === s.id ? 'bg-accent text-black' : 'bg-teal-400/10 text-teal-200 ring-1 ring-teal-300/20 hover:bg-teal-400/20'}`}>
+          {bannedPairs.has(`${s.id}\u0000${mapF}`) ? '🚫 ' : '🔑 '}{s.shopId}<span className={`ml-1 text-xs ${acctF === s.id ? 'opacity-70' : 'text-mute'}`}>{accountBanned ? 'โดนแบน' : progressLabel(acctProgress[s.id])}</span>
           </button>;
         })}
-        {canEditCount && acctF && <button type="button" className={`btn btn-sm ${selectedPairBanned ? 'btn-g' : 'border border-red-500 bg-red-600 text-white hover:bg-red-700'}`} disabled={locked || loading || !!error} onClick={toggleSelectedPairBan}>
+        {canEditCount && acctF && mapF !== NO_MAP && <button type="button" className={`btn btn-sm ${selectedPairBanned ? 'btn-g' : 'border border-red-500 bg-red-600 text-white hover:bg-red-700'}`} disabled={locked || loading || !!error} onClick={toggleSelectedPairBan}>
           {banSaving ? 'กำลังบันทึก…' : selectedPairBanned ? '↩️ ยกเลิกแบน ID ในแมพนี้' : '🚫 แบน ID ในแมพนี้'}
         </button>}
         </>}
@@ -677,14 +790,32 @@ export default function StockCountPage() {
         <p className="mb-0 mt-1 text-xs text-red-100/75">สถานะแบนมีผลทุกครั้งจนกว่าจะกดยกเลิก · สินค้าคู่อื่นและแมพอื่นยังนับตามปกติ</p>
       </div>}
 
-      {loading ? <Spinner /> : error ? <ErrorBox error={error} /> : !visiblePList.length && !visibleGList.length ? <Empty icon={typeF === 'ghost' ? '👻' : '🎁'} text={selectedPairBanned ? 'ไอดีนี้โดนแบนในแมพนี้ — สินค้าที่ผูกกับคู่นี้ถูกข้ามแล้ว' : mapF && skippedMapIds.has(mapF) ? 'แมพนี้ถูกข้ามอยู่ — กด “นำแมพกลับมานับ” หากต้องการนับ' : typeF === 'ghost' ? ghostCountF === 'pending' ? 'ไม่มี Ghost ที่รอนับในตัวกรองนี้' : ghostCountF === 'counted' ? 'ยังไม่มี Ghost ที่นับแล้วในตัวกรองนี้' : 'ไม่พบ Ghost' : 'ไม่พบรายการในตัวกรองนี้'} /> : (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {visiblePList.length > 0 && visibleGList.length > 0 && <div className="col-span-full pt-1 text-xs font-bold uppercase tracking-[0.1em] text-mute">📦 สินค้า ({visiblePList.length})</div>}
-          {visiblePList.map((p) => <ProductCard key={p.id} p={p} maps={mapList} shops={shopList} cur={curP(p)} saving={saving === `p:${p.id}`} locked={locked} counted={countedIds.has(`p:${p.id}`)} editable={canEditCount} onChange={(n) => editDraft(`p:${p.id}`, n, p.stock)} onSaveNext={() => void confirmCountAndNext(`p:${p.id}`, p.stock)} />)}
-          {visibleGList.length > 0 && <div className="col-span-full pt-3 text-xs font-bold uppercase tracking-[0.1em] text-orange">👻 Ghost · ชิ้นส่วนที่ไม่ขายแยก ({visibleGList.length})</div>}
-          {visibleGList.map((g) => <GhostCard key={g.id} g={g} cur={curG(g)} saving={saving === `g:${g.id}`} locked={locked} counted={countedIds.has(`g:${g.id}`)} editable={canEditCount} usedIn={(ghostUsage.get(g.id) ?? []).filter((p) => (!mapF || p.mapId === mapF) && (!acctF || p.shopIdRef === acctF) && !isProductBanned(p))} maps={mapList} onChange={(n) => editDraft(`g:${g.id}`, n, g.stock)} onSaveNext={() => void confirmCountAndNext(`g:${g.id}`, g.stock)} />)}
+      {!loading && !error && <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="flex gap-1 rounded-full bg-s2 p-1" role="group" aria-label="รูปแบบการแสดง">
+          {([['card', '🗂️ การ์ด'], ['list', '☰ รายการย่อ']] as const).map(([v, label]) => <button key={v} type="button" aria-pressed={view === v} onClick={() => updateFilters({ view: v })}
+            className={`cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold transition ${view === v ? 'bg-accent text-black' : 'text-mute hover:text-white'}`}>{label}</button>)}
         </div>
+        {bulkButton ?? (canEditCount && !canBulk && summary.pending.length > 0 && <span className="text-xs text-mute">เลือกแมพก่อน จึงจะยืนยันที่เหลือทั้งกลุ่มได้</span>)}
+      </div>}
+
+      {loading ? <Spinner /> : error ? <ErrorBox error={error} /> : !visiblePList.length && !visibleGList.length ? <Empty icon={typeF === 'ghost' ? '👻' : '🎁'} text={selectedPairBanned ? 'ไอดีนี้โดนแบนในแมพนี้ — สินค้าที่ผูกกับคู่นี้ถูกข้ามแล้ว' : mapF && skippedMapIds.has(mapF) ? 'แมพนี้ถูกข้ามอยู่ — กด “นำแมพกลับมานับ” หากต้องการนับ' : typeF === 'ghost' ? ghostCountF === 'pending' ? 'ไม่มี Ghost ที่รอนับในตัวกรองนี้' : ghostCountF === 'counted' ? 'ยังไม่มี Ghost ที่นับแล้วในตัวกรองนี้' : 'ไม่พบ Ghost' : 'ไม่พบรายการในตัวกรองนี้'} /> : (
+        <>
+        <div className={view === 'list' ? 'divide-y divide-line/60 overflow-hidden rounded-lg border border-line bg-[#191919]/95' : 'grid gap-3 sm:grid-cols-2 xl:grid-cols-3'}>
+          {visiblePList.length > 0 && visibleGList.length > 0 && <div className="col-span-full px-3 pb-1 pt-2 text-xs font-bold uppercase tracking-[0.1em] text-mute">📦 สินค้า ({visiblePList.length})</div>}
+          {visiblePList.map((p) => view === 'list' ? <CountListRow key={p.id} id={cardId(`p:${p.id}`)} icon={<Thumb src={p.thumbnail} className="h-9 w-9" />} name={p.name} orig={p.stock} cur={curP(p)} countable={!p.isBundle}
+            meta={<>{!acctF && p.shopIdRef && <span className="truncate">🔑 {shopList.find((shop) => shop.id === p.shopIdRef)?.shopId}</span>}{!mapF && p.mapId && <span>{mapList.find((m) => m.id === p.mapId)?.icon}</span>}{p.isBundle && <span>📦 เซ็ต</span>}</>}
+            saving={saving === `p:${p.id}`} locked={locked} counted={countedIds.has(`p:${p.id}`)} editable={canEditCount} onChange={(n) => editDraft(`p:${p.id}`, n, p.stock)} onSaveNext={() => void confirmCountAndNext(`p:${p.id}`)} />
+            : <ProductCard key={p.id} p={p} maps={mapList} shops={shopList} cur={curP(p)} saving={saving === `p:${p.id}`} locked={locked} counted={countedIds.has(`p:${p.id}`)} editable={canEditCount} onChange={(n) => editDraft(`p:${p.id}`, n, p.stock)} onSaveNext={() => void confirmCountAndNext(`p:${p.id}`)} />)}
+          {visibleGList.length > 0 && <div className="col-span-full px-3 pb-1 pt-3 text-xs font-bold uppercase tracking-[0.1em] text-orange">👻 Ghost · ชิ้นส่วนที่ไม่ขายแยก ({visibleGList.length})</div>}
+          {visibleGList.map((g) => view === 'list' ? <CountListRow key={g.id} id={cardId(`g:${g.id}`)} icon={<span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-s3 text-xl">👻</span>} name={g.name} orig={g.stock} cur={curG(g)}
+            meta={<span className="truncate">🧩 {(ghostUsage.get(g.id) ?? []).filter((p) => atPlace(p) && !isProductBanned(p)).map((p) => p.name).join(', ') || 'ยังไม่ได้ผูกกับเซ็ต'}</span>}
+            saving={saving === `g:${g.id}`} locked={locked} counted={countedIds.has(`g:${g.id}`)} editable={canEditCount} onChange={(n) => editDraft(`g:${g.id}`, n, g.stock)} onSaveNext={() => void confirmCountAndNext(`g:${g.id}`)} />
+            : <GhostCard key={g.id} g={g} cur={curG(g)} saving={saving === `g:${g.id}`} locked={locked} counted={countedIds.has(`g:${g.id}`)} editable={canEditCount} usedIn={(ghostUsage.get(g.id) ?? []).filter((p) => atPlace(p) && !isProductBanned(p))} maps={mapList} onChange={(n) => editDraft(`g:${g.id}`, n, g.stock)} onSaveNext={() => void confirmCountAndNext(`g:${g.id}`)} />)}
+        </div>
+        {bulkButton && visiblePList.length + visibleGList.length > 6 && <div className="mt-4 flex justify-center">{bulkButton}</div>}
+        </>
       )}
+      {summaryOpen && <StockCountSummary rows={summaryRows} counted={summary.counted} skipped={summary.skipped} pending={summary.pending.length} untracked={[...countedIds].filter((key) => !(key in roundLog) && live.has(key)).length} onClose={() => setSummaryOpen(false)} />}
     </div>
   );
 }

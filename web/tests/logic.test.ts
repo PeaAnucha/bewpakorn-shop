@@ -5,7 +5,8 @@ import { calcBundle } from '../src/lib/bundle.ts';
 import { cleanPerms, toggleAction } from '../src/lib/perms.ts';
 import { userSetCommand } from '../src/lib/cmd.ts';
 import { onlineUserIds } from '../src/lib/presence.ts';
-import { buildPickItems, duplicateKey, emptyShopIds, filterSortProducts, mergeIntoGlobal, NO_MAP, orderShopIds } from '../src/lib/products.ts';
+import { buildPickItems, duplicateKey, emptyShopIds, filterSortProducts, mergeIntoGlobal, orderShopIds } from '../src/lib/products.ts';
+import { NO_MAP } from '../src/lib/noMap.ts';
 
 const P = (o: any) => ({ id: 'x', name: 'x', mapId: null, shopIdRef: null, stock: 0, description: null, status: 'active', thumbnail: null,
   isBundle: false, bundleItems: [], sortOrder: null, createdAt: '', updatedAt: '', ...o });

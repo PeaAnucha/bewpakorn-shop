@@ -1,3 +1,4 @@
+import { mapKey } from './noMap.ts';
 import { stockLevelMatches, type StockLevelFilter } from './stockCount.ts';
 import type { BundleItem, CatalogItem, MapRow, Product, ShopIdRow } from './types.ts';
 
@@ -13,9 +14,7 @@ export interface ProductFilter {
   stock?: StockLevelFilter;
 }
 
-/** ค่าตัวกรองแมพสำหรับสินค้าที่ไม่มีแมพ (เช่น แมพเดิมถูกลบไปแล้ว) */
-export const NO_MAP = '__no_map__';
-export const inMap = (p: { mapId: string | null }, mapId: string) => mapId === 'all' || (mapId === NO_MAP ? !p.mapId : p.mapId === mapId);
+export const inMap = (p: { mapId: string | null }, mapId: string) => mapId === 'all' || mapKey(p) === mapId;
 
 const th = (a: string, b: string) => a.localeCompare(b, 'th');
 const orderNum = (p: { sortOrder: number | null }) => (p.sortOrder === null ? 9999 : p.sortOrder);

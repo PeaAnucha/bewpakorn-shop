@@ -9,7 +9,8 @@ import ProductSortList from '../components/ProductSortList';
 import { Chip, Empty, ErrorBox, MapChips, Menu, Spinner, Thumb, useConfirm, useToast } from '../components/ui';
 import { deleteProducts, errMsg, quickUpdateProduct, useCatalog, useGhosts, useMaps, useProducts, useRefreshData, useShopIdMapBans, useShopIdsOrdered } from '../lib/data';
 import { downloadCsv, fmtNum, today } from '../lib/format';
-import { emptyShopIds, filterSortProducts, inMap, NO_MAP, type SortKey, type TypeTab } from '../lib/products';
+import { emptyShopIds, filterSortProducts, inMap, type SortKey, type TypeTab } from '../lib/products';
+import { mapKey, NO_MAP, NO_MAP_ROW } from '../lib/noMap';
 import { LOW_STOCK, type StockLevelFilter } from '../lib/stockCount';
 import type { Product } from '../lib/types';
 
@@ -119,7 +120,7 @@ export default function ProductsPage() {
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
-    all.forEach((p) => { if (p.mapId) c[p.mapId] = (c[p.mapId] ?? 0) + 1; });
+    all.forEach((p) => { c[mapKey(p)] = (c[mapKey(p)] ?? 0) + 1; });
     return c;
   }, [all]);
   const accountCounts = useMemo(() => {
@@ -238,7 +239,7 @@ export default function ProductsPage() {
       </div>
 
       <div className="mb-4">
-        <MapChips maps={mapList} counts={counts} total={all.length} noMapCount={all.filter((p) => !p.mapId).length} selected={selMap} onSelect={(id) => { setSelMap(id); setSelShopId(''); resetView(); if (id === 'all' || id === NO_MAP) setSortMode(false); }} />
+        <MapChips maps={counts[NO_MAP] || selMap === NO_MAP ? [...mapList, NO_MAP_ROW] : mapList} counts={counts} total={all.length} selected={selMap} onSelect={(id) => { setSelMap(id); setSelShopId(''); resetView(); if (id === 'all' || id === NO_MAP) setSortMode(false); }} />
       </div>
 
       {selMap !== 'all' && (
